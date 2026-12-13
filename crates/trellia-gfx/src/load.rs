@@ -39,7 +39,7 @@ pub fn load_atlas_into(world: &mut World, rel_ron: &str) -> Result<Handle<Atlas>
     result
 }
 
-/// 加载 `*.anim.ron` 到 World 中的 `Assets<AnimationClip>`，帧名在 `atlas` 中解析；同一路径重复加载返回已有句柄。
+/// 加载 `*.anim.ron` 到 World 中的 `Assets<AnimationClip>`，仅复用已绑定到同一有效图集的片段。
 ///
 /// # Errors
 ///

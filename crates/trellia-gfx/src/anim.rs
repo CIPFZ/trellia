@@ -1,6 +1,6 @@
 //! 以 tick 推进的序列帧动画（SPEC.md 6.5 / 10.2）。
 
-use serde::Deserialize;
+use crate::definition::AnimationClipDef;
 use trellia_assets::{Asset, AssetError, AssetServer, Assets, Handle};
 use trellia_core::{Entity, World};
 
@@ -20,6 +20,8 @@ pub struct AnimationFrame {
 /// 动画片段，由 `*.anim.ron` 描述；时长以 tick 计，保证确定性。对应 UC-22、UC-23。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnimationClip {
+    /// 解析帧下标时使用的图集（UC-22、UC-32）。手工片段可用 None 按句柄播放。
+    pub atlas: Option<Handle<Atlas>>,
     /// 片段名。
     pub name: String,
     /// 帧序列（非空）。
@@ -167,24 +169,8 @@ pub(crate) fn animation_system(world: &mut World) {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename = "AnimationClip")]
-struct AnimationClipDef {
-    name: String,
-    looping: bool,
-    frames: Vec<AnimationFrameDef>,
-}
-
-#[derive(Deserialize)]
-struct AnimationFrameDef {
-    frame: String,
-    ticks: u32,
-    #[serde(default)]
-    event: Option<String>,
-}
-
 /// 加载 `*.anim.ron`，把帧名按 `atlas` 解析为索引并校验（非空、帧名存在、`ticks ≥ 1`，UC-32）。
-/// 同一路径重复加载返回已有句柄。
+/// 同一路径只复用绑定到同一有效图集的片段。手工具名片段也须显式绑定。
 ///
 /// # Errors
 ///
@@ -196,42 +182,33 @@ pub fn load_clip(
     atlas: Handle<Atlas>,
     rel_ron: &str,
 ) -> Result<Handle<AnimationClip>, AssetError> {
-    if let Some(handle) = clips.handle_by_path(rel_ron) {
-        return Ok(handle);
-    }
     let invalid = |reason: String| AssetError::Validation {
         path: server.root().join(rel_ron),
         reason,
     };
+    let requested = || {
+        atlases
+            .get(atlas)
+            .ok_or_else(|| invalid(format!("图集句柄无效: {atlas:?}")))
+    };
+    if let Some(handle) = clips.handle_by_path(rel_ron) {
+        requested()?;
+        let clip = clips
+            .get(handle)
+            .ok_or_else(|| invalid(format!("片段句柄无效: {handle:?}")))?;
+        return match clip.atlas {
+            Some(bound) if bound == atlas => Ok(handle),
+            Some(bound) => Err(invalid(format!(
+                "片段已绑定图集 {bound:?}，本次请求图集 {atlas:?}"
+            ))),
+            None => Err(invalid("已有片段未绑定图集".into())),
+        };
+    }
     let def: AnimationClipDef = server.load_ron(rel_ron)?;
-    let atlas = atlases
-        .get(atlas)
-        .ok_or_else(|| invalid(format!("图集句柄无效: {atlas:?}")))?;
-    if def.frames.is_empty() {
-        return Err(invalid("帧列表为空".into()));
-    }
-    let mut frames = Vec::with_capacity(def.frames.len());
-    for f in def.frames {
-        if f.ticks == 0 {
-            return Err(invalid(format!("帧 {} 的 ticks 必须 ≥ 1", f.frame)));
-        }
-        let atlas_frame = atlas
-            .frame(&f.frame)
-            .ok_or_else(|| invalid(format!("图集中不存在帧 {}", f.frame)))?;
-        frames.push(AnimationFrame {
-            atlas_frame,
-            duration_ticks: f.ticks,
-            event: f.event,
-        });
-    }
-    Ok(clips.add_with_path(
-        rel_ron,
-        AnimationClip {
-            name: def.name,
-            frames,
-            looping: def.looping,
-        },
-    ))
+    let source = requested()?;
+    let mut clip = def.resolve(server, rel_ron, |name| source.frame(name))?;
+    clip.atlas = Some(atlas);
+    Ok(clips.add_with_path(rel_ron, clip))
 }
 
 #[cfg(test)]
@@ -267,6 +244,7 @@ mod tests {
             .resources
             .expect_mut::<Assets<AnimationClip>>()
             .add(AnimationClip {
+                atlas: Some(atlas),
                 name: "test".into(),
                 frames: frames
                     .iter()

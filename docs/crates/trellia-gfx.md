@@ -1,35 +1,21 @@
-# trellia-gfx 使用说明
+# trellia-gfx 使用指南
 
-## 插件顺序
+[最小示例](../../crates/trellia-gfx/README.md) · [全部模块](../../README.md#模块)
 
-`GfxPlugin` 应先于游戏插件添加：它在 FixedUpdate 首位推进动画（同 tick 的游戏系统能读到
-`AnimationEvent`），在 Render 首位清空 `DrawList`。
+只读定义不会打开 PNG 或登记资源。准备期用 `load_atlas_into` 和 `load_clip_into` 完整校验。片段路径绑定一张图集，换图须用不同键。手写片段填 `atlas: Some(handle)`，只按句柄使用且自行保证下标时可填 None。
 
-## 坐标
+`GfxPlugin` 在普通 First 前转换视口和逻辑坐标。黑边按下无有效落点。动画系统应先于同一步的读者注册。进入事件帧时写固定步 `AnimationEvent`，不向旧两页队列复制。
 
-逻辑坐标原点左上、y 向下。`Viewport` 维护 letterbox 缩放与偏移；后端用
-`logical_to_px` 把命令换算到窗口像素，`Input.mouse_pos` 已换算为逻辑坐标。
-
-## 加载精灵
+BeginRender 清空一次 DrawList，普通 Render 提交后按 layer、sort_y、seq 排序。`*_sorted` 可给形状和文字指定纵向排序键。
 
 ```rust
-use trellia_assets::{AssetServer, Assets, Image};
-use trellia_gfx::{load_atlas, load_clip, Animator, Atlas, AnimationClip, Sprite};
+use trellia_assets::{AssetError, AssetServer};
+use trellia_gfx::{read_atlas_layout, read_clip_timing};
 
-fn load(server: &AssetServer, images: &mut Assets<Image>, atlases: &mut Assets<Atlas>,
-        clips: &mut Assets<AnimationClip>) -> Result<(Sprite, Animator), trellia_assets::AssetError> {
-    let atlas = load_atlas(server, images, atlases, "demo/walker.atlas.ron")?;
-    let walk = load_clip(server, atlases, clips, atlas, "demo/walker_walk.anim.ron")?;
-    Ok((Sprite::new(atlas), Animator::new(walk)))
+fn duration(server: &AssetServer) -> Result<u64, AssetError> {
+    let layout = read_atlas_layout(server, "demo/walker.atlas.ron")?;
+    layout.validate_bounds(128, 192)?;
+    let timing = read_clip_timing(server, &layout, "demo/walker_walk.anim.ron")?;
+    Ok(timing.duration_ticks())
 }
 ```
-
-## 动画
-
-- 帧时长单位为 tick；速度为整数分数（冰冻 `set_speed(1, 2)`）。
-- `play(clip)` 对同一片段不重置；`restart()` 强制从头播放。
-- 事件：进入带 `event` 的帧时发送一次 `AnimationEvent { entity, event }`，停留期间不重复。
-
-## 占位渲染（UC-27）
-
-没有美术时用 `DrawList::rect` + `text` 画方块与标签；形状命令 `sort_y = 0`，同层按提交顺序。

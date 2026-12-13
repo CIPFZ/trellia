@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::definition::AtlasDef;
 use glam::Vec2;
-use serde::Deserialize;
 use trellia_assets::{Asset, AssetError, AssetServer, Assets, Handle, Image};
 use trellia_core::{Time, Transform2D, World};
 
@@ -113,30 +113,8 @@ pub(crate) fn sprite_render_system(world: &mut World) {
     world.resources.insert(list);
 }
 
-fn default_anchor() -> (f32, f32) {
-    (0.5, 1.0)
-}
-
-#[derive(Deserialize)]
-#[serde(rename = "Atlas")]
-struct AtlasDef {
-    image: String,
-    frames: Vec<AtlasFrameDef>,
-}
-
-#[derive(Deserialize)]
-struct AtlasFrameDef {
-    name: String,
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    #[serde(default = "default_anchor")]
-    anchor: (f32, f32),
-}
-
 /// 加载 `*.atlas.ron` 及其图像并校验（帧非空、帧名唯一、帧矩形不越界，UC-32）。
-/// 同一路径重复加载返回已有句柄。
+/// 同一路径重复加载返回已有句柄。图集校验通过后才登记新图像，失败保留既有共享图像。
 ///
 /// # Errors
 ///
@@ -155,52 +133,32 @@ pub fn load_atlas(
         reason,
     };
     let def: AtlasDef = server.load_ron(rel_ron)?;
-    let image = match images.handle_by_path(&def.image) {
-        Some(handle) => handle,
-        None => {
-            let loaded = server.load_image(&def.image)?;
-            images.add_with_path(&def.image, loaded)
-        }
+    // 在校验结束前，首次解码的像素只归本次调用所有。
+    enum AtlasImage {
+        Cached(Handle<Image>),
+        Decoded(Image),
+    }
+    let source = match images.handle_by_path(&def.image) {
+        Some(handle) => AtlasImage::Cached(handle),
+        None => AtlasImage::Decoded(server.load_image(&def.image)?),
     };
-    let (img_w, img_h) = images
-        .get(image)
-        .map(|img| (img.width, img.height))
-        .ok_or_else(|| invalid(format!("图像句柄无效: {}", def.image)))?;
-    if def.frames.is_empty() {
-        return Err(invalid("帧列表为空".into()));
-    }
-    let mut frames = Vec::with_capacity(def.frames.len());
-    let mut by_name = HashMap::new();
-    for f in def.frames {
-        if f.w == 0 || f.h == 0 {
-            return Err(invalid(format!("帧 {} 尺寸为 0", f.name)));
-        }
-        if u64::from(f.x) + u64::from(f.w) > u64::from(img_w)
-            || u64::from(f.y) + u64::from(f.h) > u64::from(img_h)
-        {
-            return Err(invalid(format!(
-                "帧 {} 的矩形 ({}, {}, {}, {}) 超出图像 {} 范围 {img_w} × {img_h}",
-                f.name, f.x, f.y, f.w, f.h, def.image
-            )));
-        }
-        if by_name.insert(f.name.clone(), frames.len()).is_some() {
-            return Err(invalid(format!("帧名重复: {}", f.name)));
-        }
-        frames.push(AtlasFrame {
-            name: f.name,
-            src_px: Rect::from_min_size(
-                Vec2::new(f.x as f32, f.y as f32),
-                Vec2::new(f.w as f32, f.h as f32),
-            ),
-            anchor: Vec2::new(f.anchor.0, f.anchor.1),
-        });
-    }
+    let img = match &source {
+        AtlasImage::Cached(handle) => images
+            .get(*handle)
+            .ok_or_else(|| invalid(format!("图像句柄无效: {}", def.image)))?,
+        AtlasImage::Decoded(img) => img,
+    };
+    let parsed = def.resolve(server, rel_ron, Some((img.width, img.height)))?;
+    let image = match source {
+        AtlasImage::Cached(handle) => handle,
+        AtlasImage::Decoded(img) => images.add_with_path(&parsed.image, img),
+    };
     Ok(atlases.add_with_path(
         rel_ron,
         Atlas {
             image,
-            frames,
-            by_name,
+            frames: parsed.frames,
+            by_name: parsed.by_name,
         },
     ))
 }

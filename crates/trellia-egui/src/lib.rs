@@ -552,4 +552,7 @@ mod tests {
 mod d4_tests;
 
 #[cfg(test)]
+mod d6_tests;
+
+#[cfg(test)]
 mod e2_tests;
