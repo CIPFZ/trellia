@@ -34,4 +34,8 @@ cargo run --locked --release --example lane_demo
 
 从早期版本升级时先查[接口迁移](docs/engine-stage-1-migration.md)。窗口默认持续重绘，静态菜单可选择冻结等待。动画信号按固定步读取，音效在场景提交后生成。图集可先读定义，准备期再加载图片，首帧前按窗口能力选择可用组。
 
-[当前进度](docs/progress.md) · [阶段结论](docs/engine-stage-1.md) · [原始规格](SPEC.md) · [架构决定](docs/decisions/) · [素材来源](assets/demo/SOURCES.md)
+[当前进度](docs/progress.md) · [阶段结论](docs/engine-stage-1.md) · [原始规格](SPEC.md) · [架构决定](docs/decisions/) · [演示素材来源](assets/demo/SOURCES.md)
+
+## 项目图标
+
+[Trellia 图标](assets/icon/trellia-icon.png) 由提交 `eeab7c2` 引入。PNG 内嵌署名为 “Made with Google AI”。项目负责人于 2026-12-13 确认在仓库中保留原图。仓库未记录该图标的独立许可，演示素材的 CC0 声明不涵盖此图标。
