@@ -1,10 +1,10 @@
 # ADR-025 冻结窗口的按需重绘与恢复
 
-2026-12-13 · 总控已接受，供 [E2](../engine-stage-1.md#e2) 实施。对应 UC-10、11、20、40～42、50～53、60～62、70～74。
+2026-12-13 · 已采纳 · UC-10、11、20、40～42、50～53、60～62、70～74。
 
 ## 取舍
 
-根据 [E1 复核](../engine-stage-1-e1.md#总控复核) 采纳 [ADR-024](ADR-024-idle-repaint-and-resume.md) 的默认持续、显式冻结等待和按期限唤醒方案。以下裁决补充其边界。E2 实施时，以本节替代 SPEC §11.2 关于窗口无条件持续请求重绘的条款。原 SPEC 与既有 ADR 保留。范围限于 trellia-egui 的根窗口。保留 Glow、垂直同步默认值、RunConfig 字面量、run、FrameInput、Scene 及现有单步接口。
+采纳 [ADR-024](ADR-024-idle-repaint-and-resume.md) 的默认持续、显式冻结等待和按期限唤醒方案。以下裁决补充其边界。E2 实施时，以本节替代 SPEC §11.2 关于窗口无条件持续请求重绘的条款。原 SPEC 与既有 ADR 保留。范围限于 trellia-egui 的根窗口。保留 Glow、垂直同步默认值、RunConfig 字面量、run、FrameInput、Scene 及现有单步接口。
 
 在窗口后端增加可选 World 资源 `RepaintPolicy`，取值 `Continuous` 与 `WhenFrozen`。应用决定何时允许等待。未登记和默认值均持续运行。窗口每遍都按本次提交后的有效状态作出决定。
 

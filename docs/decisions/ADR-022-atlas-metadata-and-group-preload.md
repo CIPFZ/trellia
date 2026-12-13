@@ -1,6 +1,6 @@
 # ADR-022 图集定义与分组预载
 
-2026-12-13 · **提案，待总控评审，未实施** · UC-20、22～24、30～32 · [D5 证据](../engine-stage-1-d5.md) · [ADR-019](ADR-019-clip-atlas-binding-and-registration.md) · [ADR-021](ADR-021-texture-preflight-and-fallback.md)
+2026-12-13 · 提案，最终方案见 [ADR-023](ADR-023-readonly-layout-and-timing.md) · UC-20、22～24、30～32
 
 ## 要解决的问题
 

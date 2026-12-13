@@ -1,35 +1,60 @@
-# 第一阶段结果与决策索引
+# 引擎行为与回归测试
 
-[上手](../README.md) · [迁移](engine-stage-1-migration.md) · [验证](verification.md) · [原始规格](../SPEC.md)
+## 输入与回放
 
-2026-12-13。九个模块保持原依赖方向，规则层独立。ADR 001～011 是起点，涵盖 ECS 类型、依赖例外、插件、加载辅助、排序、字体和音乐。旧记录中的状态反映写作时点，后续裁决按下表取舍。
+按下和释放使用事件发生时的坐标，帧末位置只适合判断悬停。同帧多次点击按顺序处理。UI 捕获指针后，移出控件再松开也不会触发游戏操作。离窗或失焦会取消捕获。
 
-| 阶段 | 已交付行为及证据 | 裁决 |
+窗口和无窗口后端共用[输入映射](../crates/trellia-scene/src/input_map.rs)。测试真实控件用 `frame_ui`，首帧和缩放变化后先建立布局。测试游戏逻辑可用 `frame_with` 直接输入。[输入回归](../crates/trellia-headless/tests/b1_input.rs)
+
+## 暂停与单步
+
+菜单冻结、调试暂停和失焦暂停独立生效。解除其中一项不会清除其他原因。暂停时 UI 仍可交互，单步请求不能越过冻结或遮挡。纯模拟会增加累计 tick，不计入当前外帧的步数。
+
+[暂停测试](../crates/trellia-headless/tests/b3_pause.rs) · [场景提交与帧统计](../crates/trellia-devtools/tests/b3_schedule.rs)
+
+## 固定步事件
+
+规则系统通过 `this_tick` 读取当前步，呈现层通过 `frame_batch` 读取本帧全部固定步。两个窗口支持独立读者。旧双缓冲队列的 `drain` 会取走其他读者可能需要的数据。
+
+命中只在发生时结算，恢复战斗时不会补扣旧伤害。纯模拟不产生战斗声音。切局丢弃旧局音效，同局末击和重复命中保留。
+
+[事件生命周期](../crates/trellia-core/tests/tick_events.rs) · [战斗回放](../crates/trellia-headless/tests/c1_lane.rs) · [音效隔离](../crates/trellia-headless/tests/c3_audio.rs)
+
+## 图集与纹理
+
+| 问题 | 处理方式 | 回归测试 |
 |---|---|---|
-| A | 固定规则层边界。A2 建立独立 Release 进程、帧时间分位数和内存基线 | [依赖细则](decisions/ADR-002-dependency-rules-clarification.md) |
-| B2 | [输入顺序和归属](engine-stage-1-b1.md)，补齐混合回放失焦恢复和按钮捕获取消 | [012](decisions/ADR-012-ordered-input.md) |
-| B4 | [多来源暂停、单步和统计](engine-stage-1-b3.md)，视口更新提前到 First 前 | 013 提案以 [014](decisions/ADR-014-simulation-control-and-frame-order.md) 为准 |
-| <a id="c2"></a>C2 | [事件有效期](engine-stage-1-c2.md)，保留两页通道，动画切换到固定步 | 015 由 [016](decisions/ADR-016-tick-event-lifetime.md) 和 017 分别裁决 |
-| <a id="c3"></a>C3 | [战斗事实与音效](engine-stage-1-c1.md)，封存和首遍消费补充 014 | [017](decisions/ADR-017-lane-facts-and-audio-delivery.md) |
-| <a id="d1"></a>D1 / <a id="d2"></a>D2 | [图集绑定和失败登记](engine-stage-1-d1.md) | 018 提案由 [019](decisions/ADR-019-clip-atlas-binding-and-registration.md) 收敛 |
-| <a id="d3"></a>D3 / <a id="d4"></a>D4 | [纹理限制与预检](engine-stage-1-d3.md) | 020 提案以 [021](decisions/ADR-021-texture-preflight-and-fallback.md) 为准 |
-| <a id="d6"></a>D5 / D6 | [像素生命周期和分组准备](engine-stage-1-d5.md) | 022 的只读方案按 [023](decisions/ADR-023-readonly-layout-and-timing.md) 实施 |
-| <a id="e2"></a>E1 / E2 | [冻结时等待和中断恢复](engine-stage-1-e1.md) | 024 的等待方案按 [025](decisions/ADR-025-frozen-window-repaint.md) 实施 |
-| <a id="e4"></a>E3 / E4 | [分配及网格试验](engine-stage-1-e3.md)，生产路径保持试验前版本 | 026 其余建议未实施，[027](decisions/ADR-027-sprite-mesh-reservation.md) 仅批准试验，候选撤下 |
+| 片段路径相同，图集帧序不同 | 缓存命中仍检查绑定。整张图集通过校验后才登记，失败可重试。 | [绑定与重试](../crates/trellia-gfx/tests/d1_assets.rs) |
+| 纹理超过设备上限 | 提交前检查尺寸和 RGBA 长度。上限收紧时重新检查缓存，必需项失败时报错，可选组整体回退。 | [纹理预检](../crates/trellia-egui/src/d4_tests.rs) |
+| 只需时序和事件 | 先读 RON 定义。切换资源组前加载图片并预检。已加载的图片会保留。 | [按组加载](../crates/trellia-egui/src/d6_tests/group.rs) |
 
-## 原生实测边界
+[双组样本](baselines/d5-images/raw.txt)的解码量分别为 9 和 95.625 MiB。两组都加载后共 104.625 MiB，热切换 20 轮仍有 8 张图片和 8 个缓存项。CPU 像素字节和纹理请求量不能相加估算显存。
 
-E5 的 Mac 原生自动组按 12 组首测和 5 组补测合并，排除首次受干扰的进程。Apple M6、macOS 27.2.1、Glow，活动组每轮预热至少 10 秒，采集至少 30 秒，以下均为历史数据。帧耗时取下一次回调返回的上次 CPU 提交时间，各轮 p99 取中位数。
+## 冻结与恢复
 
-| 活动场景 | 当前帧数 | 原版 / 当前 p99（ms） | 当前最大（ms） | 当前达到参考值 |
+默认持续重绘。选择 `WhenFrozen` 后，只有模拟冻结且无待办时才等待。自定义动画每遍 UI 都要重新请求刷新或设置唤醒期限。窗口明确隐藏且只运行逻辑后，恢复首帧跳过中断时长。单独失焦或帧间隔较长不会触发该处理。[恢复测试](../crates/trellia-egui/src/e2_tests.rs)
+
+## 内存与批处理
+
+绘制文字快照会复制字符串。场景退出后，部分缓冲区仍保留峰值容量。排查增长时分别观察可复用容量、持续追加的日志和进程 RSS。
+
+精灵批精确预留使长批重分配从 20 次降至 0 次，但增加了混合负载下的常驻内存，因此沿用原绘制路径。[网格回归](../crates/trellia-egui/src/e4_tests.rs) · [内存测量](baselines/e3-memory/README.md)
+
+## 窗口性能
+
+Apple M6，macOS 27.2.1，Glow。每轮预热至少 10 秒，采集至少 30 秒。表中 p99 为各轮 CPU 提交耗时的 p99 中位数，不代表 GPU 耗时或输入延迟。
+
+| 场景 | 帧数 | 基线 p99 | 当前 p99 | 当前最大值 |
 |---|---:|---:|---:|---:|
-| 1,000 精灵 | 9,807 | 1.166 / 1.139 | 1.626 | 0 帧 ≥ 4 ms |
-| 种子 42 战斗 | 9,470 | 1.009 / 1.049 | 1.855 | 0 帧 ≥ 2 ms |
+| 1,000 个精灵 | 9,807 | 1.166 ms | 1.139 ms | 1.626 ms |
+| 种子 42 战斗 | 9,470 | 1.009 ms | 1.049 ms | 1.855 ms |
 
-战斗 p99 略升，前台和轮次有差异，不推断普遍提速。持续、静态、250 ms 定时暂停各测约 60 秒，单核 CPU 分别为 10.458%、0.745%、2.788%，进程中断唤醒 3,646、26、935 次。静态 4 个根 UI 帧含采样起点，定时 240 个周期齐全。每种策略各一轮。真实纹理上限报告 16,384，合成收紧至 1,024 再恢复，三次色块读回符合预期。
+以下三种暂停策略各采样一次，每次约 60 秒。结果仅供同设备比较。
 
-E5.1 三次正常退出，共 69,281 条记录，其中 16 条仅执行 logic。三次调试单步各走一步。Esc 恢复首帧停在 tick 404，两次明确隐藏后的首帧均未补时。塔防两次失败重开未穿透 UI。两次超时已排除。可听体验、胜利重开和其他设备见[缺测清单](progress.md)。
+| 暂停时的刷新策略 | 单核 CPU 占用 | 进程中断唤醒次数 |
+|---|---:|---:|
+| 持续刷新 | 10.458% | 3,646 |
+| 静态等待 | 0.745% | 26 |
+| 每 250 ms 唤醒 | 2.788% | 935 |
 
-## 交接边界
-
-E6 从 943 文件快照复建，另用 115 个源码、说明、素材和测试输入单独构建。原快照含 37 个当时未跟踪的输入。E7 保留六个新增生产模块、31 个新增测试及辅助文件和旧输入映射删除。历史快照及原始散列留在本机，当前回归独立于历史包。原 SPEC 和既有 ADR 保持原文。
+[采样方法](../scripts/e5/README.md) · [待验证事项](progress.md)

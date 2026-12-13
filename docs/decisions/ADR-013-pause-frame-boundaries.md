@@ -3,11 +3,11 @@
 - 编号为 ADR-013
 - 标题为独立持有暂停原因，在固定边界决定模拟和提交顺序
 - 日期为 2026-12-12
-- 状态为提议，待总控评审。尚未取代任何已接受的 ADR
+- 提案，最终方案见 [ADR-014](ADR-014-simulation-control-and-frame-order.md)
 
 ## 背景
 
-[验证报告](../engine-stage-1-b3.md)给出 25 项测试。UC-11 要求暂停时模拟停止且 UI 可交互，UC-71 要求可调试单步。[SPEC §4.6](../../SPEC.md) 规定单步“无视 paused 执行恰好 1 tick 后复位”，[ADR-003 第 5 项](ADR-003-core-api-details.md)还规定“无论是否暂停”。旧行为符合这两条，但共同的暂停位无法表达单步许可。只有场景收到阻挡时，全局动画和变换仍会推进。
+[暂停回归测试](../../crates/trellia-headless/tests/b3_pause.rs)覆盖多来源暂停和单步。UC-11 要求暂停时模拟停止且 UI 可交互，UC-71 要求可调试单步。[SPEC §4.6](../../SPEC.md) 规定单步“无视 paused 执行恰好 1 tick 后复位”，[ADR-003 第 5 项](ADR-003-core-api-details.md)还规定“无论是否暂停”。旧行为符合这两条，但共同的暂停位无法表达单步许可。只有场景收到阻挡时，全局动画和变换仍会推进。
 
 SPEC §8 要求在 “PostUpdate 末尾” 切换场景，§6.6 要求清空在 “Render 首个”。[ADR-006 第 3、5 项](ADR-006-audio-scene-devtools-details.md)允许晚注册的请求顺延并要求特定插件顺序。两种时序已在换序测试中出现。建议按以下规则修订。
 
