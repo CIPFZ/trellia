@@ -1,0 +1,77 @@
+# Trellia 第一阶段接口迁移
+
+从 `24c4d71` 升级 · [阶段结论](engine-stage-1.md) · [原 SPEC](../SPEC.md)
+
+**升级先查四处。** 替换旧鼠标事件构造，移除对 `Time.paused / step_once` 的访问，给手工片段补图集绑定，逐个检查 `AnimationEvent` 的注册及读写通道。最后一项可能编译通过、运行时才报错。
+
+## 入口和裁决索引
+
+九个引擎 crate 的职责与依赖方向沿用 [A 阶段](engine-stage-1.md)。门面默认开启 `egui`、`devtools`，可各自关闭。关闭窗口功能后 scene、headless 仍使用 egui 类型。独立规则层直接依赖 `trellia-core`。`trellia::prelude` 新导出 `GameInputEvent`、`SimulationControl`、`PauseReasons`、`FrameBoundary`、`TickRecord`。只读图集从 `trellia::gfx` 导入，图片校验从 `trellia::assets` 导入，窗口能力和刷新策略从启用 egui 的 `trellia::egui_backend` 导入。`run_egui`、`RunConfig`、`run_headless` 保留。
+
+| 已实施 | 补充或替代的原约定 | 回归定位 |
+|---|---|---|
+| [ADR-012](decisions/ADR-012-ordered-input.md) 输入 | SPEC §4.9、6.1、11.2～3，坐标时点随后按 014 | headless/tests/b1_input.rs，含 B2.1、B2.2 |
+| [ADR-014](decisions/ADR-014-simulation-control-and-frame-order.md) 暂停和执行边界 | §3.4、4.6、4.11、6.6、8、9、11 | headless/tests/b3_pause.rs、devtools/tests/b3_schedule.rs |
+| [ADR-016](decisions/ADR-016-tick-event-lifetime.md) 固定步事件 | §4.5 双缓冲保留，替代 §6.5～6 动画默认通道 | core/tests/{c1_events,tick_events}.rs、headless/tests/c1_lane.rs |
+| [ADR-017](decisions/ADR-017-lane-facts-and-audio-delivery.md) 事实和音频 | §7、ADR-006 清理与消费时点，扩充 014，沿用 ADR-011 音乐 | audio/tests/delivery.rs、headless/tests/c3_audio.rs |
+| [ADR-019](decisions/ADR-019-clip-atlas-binding-and-registration.md) 绑定 | §5～6 文件命中、登记和片段内存字段，§10 RON 不变 | gfx/tests/d1_assets.rs 及子模块 |
+| [ADR-021](decisions/ADR-021-texture-preflight-and-fallback.md) 预检 | §5.2、11.2 及 ADR-005 窗口错误路径 | assets/tests/d4_image.rs、egui/tests/d3_textures.rs、egui/src/d4_tests.rs |
+| [ADR-023](decisions/ADR-023-readonly-layout-and-timing.md) 只读定义 | §5、6、10 新增可选读取路径，严格加载仍有效 | gfx/tests/d6_readonly.rs、d6_boundaries.rs、egui/src/d6_tests.rs |
+| [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 等待 | §11.2 的无条件重绘改为默认持续、显式选择等待 | core/tests/e2_clock.rs、egui/src/e2_tests.rs、devtools/tests/e2_panel.rs 和 E1/E2 独立对照 |
+
+表中路径前缀为 `crates/trellia-`。013、015、018、020、022、024 是设计来源，分别以 014、016/017、019、021、023、025 的采纳范围为准。[026](decisions/ADR-026-frame-allocation-scope.md) 其他优化仍是提案。[027](decisions/ADR-027-sprite-mesh-reservation.md) 只批准对照试验，[E4](engine-stage-1-e3.md#e4-预查) 已撤下候选，保留四项回归。排序、文字快照、装箱和网格预留均无需应用迁移。A2、E3、E5、E5.1 与 E6 提供测量或审查证据。
+
+## 输入和回放
+
+- 自建后端把 `MousePressed / MouseReleased` 改成 `InputEvent::PointerButton { button, pressed, pos_px }`。传事件发生时的物理位置，未知用 `None`。补齐 `PointerGone`、`Focused(bool)` 的匹配。离窗取消鼠标，失焦取消所有按住，恢复不补按。按住和单次查询继续可用，帧末 `mouse_pos` 适合悬停。
+- 用 `Input::events()` 逐条解释键鼠混合顺序。只关心有效点击时用 `input.presses(MouseButton::Left)`。core 原始单位为像素，有 gfx 时从 First 起位置已转逻辑坐标，黑边和右下开边界没有有效落点。每外帧收一次命令，跨零步排队，在目标 tick 消费一次。
+- [EguiInput](../crates/trellia-scene/src/input_map.rs) 由两后端共用。UI 按下决定跨帧归属。首帧、尺寸或缩放变化帧先建立布局，新游戏按下被拦截。失焦、离窗撤销捕获，跨入口正常持有仍可释放。多遍布局只推进一次 App，UI 业务副作用仍要防重复。
+- `HeadlessRunner::click` 接受逻辑位置，`press_key` 与它都直达游戏。`frame_with(FrameInput)` 使用物理像素。验证控件走 `frame_ui(raw, dt)` 的 egui 点坐标并跨帧按下、移动、松开。虚拟时间按传入 dt 累加。[迁移示例](engine-stage-1-b2.md#接口迁移)
+
+## 模拟、场景与统计
+
+- 用 `SimulationControl::is_paused()` 和 `reasons()` 查询调试、场景、失焦。`set_debug_paused(bool)` 只改自身，下一次准备生效。失焦暂停通过 `set_pause_on_focus_loss(true)` 选择，默认关闭。菜单实现 `fn freezes_simulation(&self) -> bool { true }`，默认 false。最终场景栈中任一层冻结即停止全局模拟。`blocks_update_below` 和 `blocks_draw_below` 只影响向下派发。
+- `request_step()` 合并一次。准备时需调试暂停且无场景冻结、失焦阻挡或阻止下层更新的覆盖层。拒绝也清掉请求。`step_pending()`、`can_step()` 分别反映待办和当前许可。零倍速不授予单步权。`step_ticks(n)` 仍直接驱动纯模拟，保留 Startup，不消费调试请求或改帧内统计。
+- 保留 60 Hz、单帧最多五步。准备时解除最后暂停原因，跳过跨暂停增量，保留插值余量。上帧末已提交退出菜单则下帧照常计时。用 `ticks_this_frame` 统计外帧实际步数，`fixed_tick` 包含纯模拟。区分 `discarded_real_dt` 未缩放中断与 `dropped_simulation_dt` 已缩放过载。更新手写 `Time` 字面量，优先使用默认值。[控制示例](crates/trellia-core.md)
+
+[App::frame](../crates/trellia-core/src/app.rs) 首次运行 Startup 并独立提交。插件用 `App::set_boundary` 登记独占位置，重复占用报错。普通系统仍按注册顺序执行。自定义穷举匹配应覆盖以下全部七个槽位。
+
+| 顺序 | 责任 |
+|---|---|
+| PrepareAudio、原始输入、PrepareInput | 清旧音频前缀，旧事件翻页，更新本帧输入和视口，然后裁决模拟预算 |
+| First、PreUpdate、FixedUpdate、Update、PostUpdate | 固定步零至五次，结束后发布当帧事件批次 |
+| CommitScenes、延迟 ECS 提交 | 所有普通 PostUpdate 的命令可本帧生效，生命周期内新命令等下一批，UI 发起的切换等下一帧 |
+| BeginRender、Render、FinishDraw、CollectStats | 清空一次、普通绘制、追加调试图形、统计最终命令和本帧步数 |
+| 事件回收、SealAudio、返回后运行后端 UI | 标记队列范围，首遍 UI 结束交付一次音频 |
+
+## 命令、事实和声音
+
+旧 `register / send / get / get_mut` 仍是两页模型，`iter` 可看到两页，`drain` 独占取走，纯模拟不翻页。游戏命令由游戏持久排队。固定步事实在构建时 `register_tick::<T>()`，只在 FixedUpdate 用 `emit_tick(value)` 产生。两类通道分开注册。未注册读写和越阶段写入会 panic，已注册但越窗口读返回空切片。
+
+- `GfxPlugin` 只注册固定步 `AnimationEvent`。同一步读者注册在动画生产者之后，读 `world.events.this_tick::<AnimationEvent>()`。Update 至 CollectStats 读 `frame_batch::<AnimationEvent>()`。记录含 `tick`、同类型本步从零开始的 `ordinal` 和 `value`。多读者不取走数据，不合并重复值，跨类型全序用同一枚举。后端 UI 与帧后读取已为空。
+- 纯模拟需要观察时用 `app.step_ticks_with(n, |world| { /* 读 this_tick */ })`，每步 ECS 提交后读一次，随即回收。不得积压到恢复帧。详见 [C2](crates/trellia-core.md)。
+- lane_demo 以对局标识隔离发射与命中事实。切局提交后由 Render 转当前局瞬态音效，保留同局最后一击与重复请求。音乐继续由生命周期管理。`AudioQueue` 首遍 UI 后由后端独占 drain，重排新增请求留到下帧。下次 PrepareAudio 仅丢弃未取走的封存前缀。无窗口长测定期 `take_audio_log()`。自建后端沿用 [C3 的消费时点](crates/trellia-audio.md)。
+
+## 资产、纹理和等待
+
+1. `load_atlas / load_clip` 和各自 `_into` 入口保留。新图通过完整图集校验后才登记，共享图片不因失败被移除。片段同相对键只允许同图集命中。换图集请分键，冲突或已有未绑定同名片段返回 `AssetError::Validation`。手工 `AnimationClip` 增加 `atlas: Some(handle)`，自行保证索引并仅按句柄播放可填 `None`。`Assets::path_by_handle` 可反查具名资源。句柄限原表，跨 World 重新获取。[D2](crates/trellia-gfx.md)
+2. 继续全载，或以 `read_atlas_layout(server, rel)` 和 `read_clip_timing(server, &layout, rel)` 读取 `AtlasLayout / ClipTiming`。只解析 RON，不读 PNG、不登记。用 `validate_bounds(width, height)` 核对给定尺寸。菜单或准备期严格加载并核对根、键、帧序、整数矩形、锚点、事件与绑定。整组就绪才切换，保留原可用组。[组装测试](../crates/trellia-egui/src/d6_tests/group.rs) 供参考，应用持有组和选择状态。没有第二播放器、自动淘汰或像素释放。
+3. CPU 校验可用 `checked_rgba8_len`、`validate_image`、`AssetServer::load_image_with_limit`。旧 `load_image` 仍可用。窗口提供 `TextureLimits`，未知真实值时用 egui 当前有效值，已知取更小者，明确低于 1024 终止。可选 `TexturePreflight` 在首帧前、能力变化或 `TexturePreflight::request(world)` 后的帧前执行。用 `limits.check(images, handle)` 遍历已准备组，必需项失败返回 `TextureIssue`，可选项整体降级。禁止在预检、固定步、战斗绘制和 UI 重排里解码。独立坏图绘制占位，查 `TextureDiagnostics`。缓存只代表请求交给 egui，无法确认驱动完成。[D4](crates/trellia-egui.md)
+4. Glow 和默认垂直同步保留。默认 `Continuous`。显式 `app.insert_resource(trellia::egui_backend::RepaintPolicy::WhenFrozen)` 后仅冻结且无待办可等待。调试、命令、音频、延后指针与纹理重选等由后端检查。自定义动画每遍重新 `request_repaint()`，离散动画按绝对期限剩余时间 `request_repaint_after`，后台先入队再通知。根窗口明确隐藏且只有 logic 的中断在恢复首遍发一次 `request_clock_reset()`，跳过普通累加。未知、单独失焦或长间隔不推断休眠。无窗口仍显式驱动。[E2](crates/trellia-egui.md)
+
+## Rootguard
+
+游戏仓库 `75043f1` 的静态核对结果。表内路径相对于游戏。游戏未升级，先在隔离存档环境验证。
+
+| 次序和成本 | 调用位置 | 迁移动作与验收 |
+|---|---|---|
+| 先隔离，跨场景 | `rootguard-app/src/lib.rs` 的 CliArgs、build_app_with、build_app_full，scenes/battle.rs 的 finish，save.rs | 先给演示、直达、测试和回放安排独立 `ROOTGUARD_SAVE_DIR` 或临时会话，禁止写正式进度。验证未来版本、损坏、取消覆盖、重试、胜利和重启 |
+| 必改，机械 | 根 Cargo.toml 第 18～20 行及 Cargo.lock | `trellia`、`trellia-core`、`trellia-assets` 都指向原版 `24c4d71`。分别供 app、core、content 使用。引擎独立交付后同时更新三处，核对锁中九个引擎包同源、无双版本。门面关闭默认，app 显式 egui，默认 devtools 转发，发布另测关闭 devtools |
+| 必改，编译 | `rootguard-app/src/skin.rs` 测试助手 clip 第 440 行 | 手工字面量缺 atlas，纯索引测试可填 `atlas: None`。真实加载保留 `load_atlas_into / load_clip_into`，核查同路径异图集冲突 |
+| 必改，运行时 | lib.rs 的 GamePlugin、render.rs 的 track_visuals / emit_anim_events、fx.rs 第 271 行、sfx.rs 第 318 行 | 新 GfxPlugin 只注册固定步通道。游戏仍在 Update 用旧 send、get 和 drain，未发现另行注册。旧队列未注册时会 panic，包括无事件的读取。最小过渡是在构建时显式 `world.events.register::<AnimationEvent>()` 保留游戏自发的旧通知和原读取顺序。引擎 Animator 不向它复制事件。不可在 Update 直接改用 emit_tick |
+| 行为回归，中 | scenes/battle.rs 的 translate_input、scenes/mod.rs、`rootguard-core/src/systems/input.rs` | 现按键表及帧末位置判断，使用已提交选卡。按事件位置和顺序生成意图，保留 UiInbox 跨零步，规则端依序解释同帧选卡和落子。核验双击、黑边、失焦、暂停不穿透和露水与卡槽重叠点 (310,40) |
+| 行为回归，中 | scenes/pause.rs、battle.rs、render.rs、fx.rs | 未发现旧 Time 暂停字段调用。PauseScene 只遮挡仍会推进全局 fixed_tick，需显式冻结。验证嵌套设置、调试单步、插值、特效年龄和恢复，区分 UI 的 real_dt |
+| 后续设计，跨层 | core 的 battle、combat、damage、waves、economy 与 app 的 fx、sfx、render | 暂留旧顺序，后续将真实固定步事实与呈现层动画通知分开，多读者独立读。补跨局标识、最后一击、同类多击、换序、失败与胜利重开、音乐淡化。旧双缓冲的游戏事件无需一次性全部迁移 |
+| 可选，按平台收益 | `Skins::load_all`、`Painter::for_events`、main.rs、examples/perf_1_10.rs | 可先保留双套全载和持续刷新。建议先给已加载组补预检，按 2048、4096、未知和收紧恢复验证整组回退。再考虑 D6 时序独立和菜单预载，保持花园事件。冻结等待需逐遍续约动画。性能脚本核实实际皮肤并取走音频日志 |
+
+游戏 crate 路径均在 `crates/` 下。后续先保留十关脚本和游戏两套 golden，另验 1-1 全链路、1-9 与 1-10 高负载、20 次重开、暂停 60 秒及双皮肤。规则回放和真实键鼠分开。最终波预警、交互优先级、平衡与存档决策归游戏阶段，不作为本次引擎通过项。
