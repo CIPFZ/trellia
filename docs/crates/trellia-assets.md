@@ -1,40 +1,20 @@
-# trellia-assets 使用说明
+# trellia-assets 使用指南
 
-## 资源
+[最小示例](../../crates/trellia-assets/README.md) · [全部模块](../../README.md#模块)
 
-`AssetsPlugin` 插入：`AssetServer`、`Assets<Image>`、`Assets<AudioBytes>`。
-其他资产类型（`Atlas`、`AnimationClip`）的容器由各自插件插入。
+`AssetsPlugin` 可显式指定根目录。自动查找优先 `TRELLIA_ASSETS`，然后可执行文件旁的 assets，再检查 Cargo 清单目录及祖先。发布时请随程序提供资源目录。
 
-## 在插件中加载
+具名登记按相对路径复用。`path_by_handle` 返回登记键，不能保证源文件仍存在。匿名图片可能没有路径。句柄限所属表，另一个 World 中要重新取得。
+
+预检先查尺寸、溢出和实际字节，再由窗口按有效上限筛选。加载必需资产失败时交给 `app.record_startup_error`。图集请走 gfx 严格入口，避免先登记未校验图像。
 
 ```rust
-use trellia_assets::{AssetServer, Assets, AudioBytes};
-use trellia_core::{App, Plugin};
+use trellia_assets::{checked_rgba8_len, validate_image, AssetServer};
 
-struct Sounds { blip: trellia_assets::Handle<AudioBytes> }
-struct SoundPlugin;
-impl Plugin for SoundPlugin {
-    fn name(&self) -> &'static str { "SoundPlugin" }
-    fn build(&self, app: &mut App) {
-        let server = app.world().resources.expect::<AssetServer>().clone();
-        match server.load_audio("demo/blip.ogg") {
-            Ok(bytes) => {
-                let blip = app.world_mut().resources.expect_mut::<Assets<AudioBytes>>()
-                    .add_with_path("demo/blip.ogg", bytes);
-                app.insert_resource(Sounds { blip });
-            }
-            Err(e) => app.record_startup_error(e), // 启动阶段终止，信息含完整路径
-        }
-    }
+assert_eq!(checked_rgba8_len(8, 8, Some(2048)).unwrap(), 256);
+fn precheck(server: &AssetServer) -> Result<(), Box<dyn std::error::Error>> {
+    let image = server.load_image_with_limit("demo/walker.png", Some(2048))?;
+    validate_image(&image, Some(2048))?;
+    Ok(())
 }
 ```
-
-## 错误
-
-`AssetError` 的每个变体都带完整路径：`RootNotFound`、`Io`、`Ron`、`Image`、
-`UnsupportedAudio`、`Validation`。非测试代码中禁止对加载结果 `unwrap()`。
-
-## 根目录
-
-`TRELLIA_ASSETS` 优先；否则依次尝试可执行文件旁 `assets/`、`CARGO_MANIFEST_DIR/assets/`
-及其祖先目录（使 `cargo run --example` 能找到 workspace 根的 `assets/`）。

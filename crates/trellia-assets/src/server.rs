@@ -176,24 +176,45 @@ impl AssetServer {
             })
     }
 
-    /// PNG → CPU 侧 RGBA8 图像。
+    /// 加载 PNG 为 CPU 侧 RGBA8 图像，尚无设备上限（UC-30、UC-32）。
     ///
     /// # Errors
-    ///
-    /// 读取失败返回 [`AssetError::Io`]，解码失败返回 [`AssetError::Image`]。
+    /// 同 [Self::load_image_with_limit]。
     pub fn load_image(&self, rel: &str) -> Result<Image, AssetError> {
+        self.load_image_with_limit(rel, None)
+    }
+
+    /// 从同一份 PNG 数据先查尺寸，再解码并验证实际输出（UC-30、UC-32）。
+    ///
+    /// # Errors
+    /// 读取、解码、尺寸或长度错误分别返回 Io、Image、Validation，保留路径。
+    pub fn load_image_with_limit(
+        &self,
+        rel: &str,
+        max_side: Option<usize>,
+    ) -> Result<Image, AssetError> {
         let bytes = self.read_bytes(rel)?;
-        let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-            .map_err(|source| AssetError::Image {
-                path: self.root.join(rel),
-                source,
-            })?
-            .to_rgba8();
-        Ok(Image {
-            width: decoded.width(),
-            height: decoded.height(),
-            rgba: decoded.into_raw(),
-        })
+        let reader = || {
+            image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+        };
+        let decode_error = |source| AssetError::Image {
+            path: self.root.join(rel),
+            source,
+        };
+        let (width, height) = reader().into_dimensions().map_err(decode_error)?;
+        let invalid = |issue| AssetError::Validation {
+            path: self.root.join(rel),
+            reason: format!("{width}×{height} {issue}"),
+        };
+        crate::checked_rgba8_len(width, height, max_side).map_err(invalid)?;
+        let rgba = reader().decode().map_err(decode_error)?.into_rgba8();
+        let img = Image {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        };
+        crate::validate_image(&img, max_side).map_err(invalid)?;
+        Ok(img)
     }
 
     /// 按扩展名读取 OGG / WAV 原始字节（不解码）。

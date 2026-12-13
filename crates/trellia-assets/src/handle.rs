@@ -119,6 +119,14 @@ impl<T: Asset> Assets<T> {
         self.by_path.get(path).copied()
     }
 
+    /// 仅在失败诊断时反查已登记路径，匿名资产返回 None（UC-31、UC-32）。
+    #[must_use]
+    pub fn path_by_handle(&self, handle: Handle<T>) -> Option<&str> {
+        self.by_path
+            .iter()
+            .find_map(|(path, &key)| (key == handle).then_some(path.as_str()))
+    }
+
     /// 资产数量。
     #[must_use]
     pub fn len(&self) -> usize {
