@@ -41,8 +41,9 @@ pub mod prelude {
     };
     pub use trellia_core::{
         App, AppExit, CommandBuffer, Component, Easing, Entity, Event, EventBus, Events,
-        FrameInput, FrameOutput, GameRng, Input, InputEvent, Key, MouseButton, Plugin, Resource,
-        Resources, Stage, System, Time, Timer, Transform2D, TweenF32, TweenVec2, Vec2, World,
+        FrameBoundary, FrameInput, FrameOutput, GameInputEvent, GameRng, Input, InputEvent, Key,
+        MouseButton, PauseReasons, Plugin, Resource, Resources, SimulationControl, Stage, System,
+        TickRecord, Time, Timer, Transform2D, TweenF32, TweenVec2, Vec2, World,
     };
     #[cfg(feature = "devtools")]
     pub use trellia_devtools::{DebugDraw, DevtoolsPlugin};

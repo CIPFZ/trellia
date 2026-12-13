@@ -1,9 +1,6 @@
 # trellia-core
 
-应用骨架、ECS 封装、时间、事件、资源、计时器、补间、随机数与输入状态；
-唯一允许被游戏模拟层依赖的 crate（SPEC.md 第 4 章）。
-
-## 最小示例
+固定步模拟、输入、事件和 ECS。游戏规则层只需依赖本模块。
 
 ```rust
 use trellia_core::{App, Plugin, Stage, Timer, Transform2D, Vec2, World};
@@ -32,10 +29,4 @@ app.step_ticks(600);
 assert_eq!(app.world().entity_count(), 1);
 ```
 
-## 要点
-
-- 帧流程：`First → PreUpdate → FixedUpdate × (0..=5) → Update → PostUpdate → Render`。
-- 系统签名统一为 `fn(&mut World)`；同一 Stage 按注册顺序执行。
-- 时长用 `Timer`（整数 tick）；随机只用 `GameRng`；FixedUpdate 中禁止读 `real_dt`。
-- `Events<T>` 需先 `world.events.register::<T>()`，事件可读两帧。
-- 退出：置 `AppExit.requested = true`。
+[用法与边界](../../docs/crates/trellia-core.md) · [迁移说明](../../docs/engine-stage-1-migration.md)

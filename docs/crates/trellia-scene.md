@@ -1,37 +1,24 @@
-# trellia-scene 使用说明
+# trellia-scene 使用指南
 
-## 生命周期
+[最小示例](../../crates/trellia-scene/README.md) · [全部模块](../../README.md#模块)
 
-| 时机 | 回调 |
-|---|---|
-| Push | 下方 `on_pause` → 新场景 `on_enter` |
-| Pop | 栈顶 `on_exit` → 下方 `on_resume` |
-| Replace | 旧栈顶 `on_exit` → 新场景 `on_enter` |
-| Clear | 自顶向下 `on_exit`，随后 App 请求退出 |
+默认阻挡下层更新，允许下层绘制，不冻结全局模拟。菜单要冻结动画和战斗时显式声明 `freezes_simulation`。任一层冻结即生效。恢复菜单不能解除调试暂停。
 
-初始场景在 `Stage::Startup` 入栈；切换命令在 `ScenePlugin` 的 PostUpdate 系统中按入队顺序执行。
+启动单独提交，普通帧在全部 PostUpdate 后提交一批 `SceneCommands`。生命周期内新增命令等下一批，UI 发起的命令等下一帧。场景方法执行期间栈会临时移出，查询栈应使用普通系统。
 
-## 覆盖层
-
-暂停菜单：`blocks_update_below = true`（默认，战斗不更新）、`blocks_draw_below = false`（默认，战斗仍绘制）。
-需要“冻结动画”时在 `on_enter` 置 `Time.paused = true`，`on_exit` 复位。
-
-## UI
-
-`Scene::ui(world, ctx)` 使用 egui（`trellia_scene::egui` 已重新导出）。建议用 `egui::Area` /
-`egui::Window` 而非 `CentralPanel`，以免遮住世界绘制。UI 交互结果在下一帧生效。
+`EguiInput` 按事件位置分流，松开跟随原按下归属。失焦取消全部按住，离窗只取消指针。
 
 ```rust
-use trellia_scene::{egui, Scene, SceneCommands};
-struct GameOver;
-impl Scene for GameOver {
-    fn name(&self) -> &'static str { "GameOver" }
-    fn ui(&mut self, world: &mut trellia_core::World, ctx: &egui::Context) {
-        egui::Area::new(egui::Id::new("over")).show(ctx, |ui| {
-            if ui.button("Restart").clicked() {
-                world.resources.expect_mut::<SceneCommands>().pop();
-            }
-        });
-    }
+use trellia_core::{App, FrameInput, SimulationControl};
+use trellia_scene::{Scene, ScenePlugin};
+
+struct Menu;
+impl Scene for Menu {
+    fn name(&self) -> &'static str { "Menu" }
+    fn freezes_simulation(&self) -> bool { true }
 }
+let mut app = App::new();
+app.add_plugin(ScenePlugin::new(Menu));
+app.frame(FrameInput::default());
+assert!(app.world().resources.expect::<SimulationControl>().reasons().scene);
 ```

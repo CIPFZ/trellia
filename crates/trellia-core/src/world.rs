@@ -3,7 +3,7 @@
 use glam::Vec2;
 use hecs::{Bundle, ComponentError, DynamicBundle, Entity, EntityBuilder, NoSuchEntity};
 
-use crate::{EventBus, Resources};
+use crate::{EventBus, Resources, SimulationControl};
 
 /// 组件：任意 `Send + Sync + 'static` 的纯数据类型。对应 UC-03。
 pub trait Component: Send + Sync + 'static {}
@@ -11,7 +11,6 @@ impl<T: Send + Sync + 'static> Component for T {}
 
 /// 实体、资源、事件与延迟命令的聚合。字段公开，以便系统分别借用。
 /// 对应 UC-02、UC-03、UC-04、UC-06。
-#[derive(Default)]
 pub struct World {
     /// 实体与组件存储（hecs，见 ADR-001）。
     pub entities: hecs::World,
@@ -23,8 +22,21 @@ pub struct World {
     pub commands: CommandBuffer,
 }
 
+impl Default for World {
+    fn default() -> Self {
+        let mut resources = Resources::default();
+        resources.insert(SimulationControl::default());
+        Self {
+            entities: hecs::World::new(),
+            resources,
+            events: EventBus::default(),
+            commands: CommandBuffer::default(),
+        }
+    }
+}
+
 impl World {
-    /// 创建空 World。
+    /// 创建持有独立模拟控制资源的空 World。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -138,6 +150,12 @@ pub struct CommandBuffer {
 }
 
 impl CommandBuffer {
+    /// 是否仍有待应用的延迟命令（UC-04、UC-06、UC-20）。
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        !self.cmds.is_empty()
+    }
+
     /// 延迟创建实体。
     pub fn spawn(&mut self, bundle: impl DynamicBundle) {
         let mut builder = EntityBuilder::new();

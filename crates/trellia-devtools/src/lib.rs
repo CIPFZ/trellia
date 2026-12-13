@@ -11,11 +11,13 @@
 
 use std::collections::VecDeque;
 
-use trellia_core::{App, Input, Key, Plugin, Stage, Time, Vec2, World};
+use trellia_core::{
+    App, FrameBoundary, Input, Key, Plugin, SimulationControl, Stage, Time, Vec2, World,
+};
 use trellia_gfx::{Color, DrawKind, DrawList, Layer, Rect, TextAlign};
 use trellia_scene::{SceneStack, add_ui_hook};
 
-/// 资源：游戏层在任意阶段提交调试形状，`Stage::Render` 中被绘制到 `Layer::DEBUG` 后清空。
+/// 资源：游戏层在任意阶段提交调试形状，普通 Render 后在 `FinishDraw` 绘制到 `Layer::DEBUG` 后清空。
 /// 默认关闭；关闭时提交为空操作（ADR-006）。对应 UC-72。
 #[derive(Clone, Debug, Default)]
 pub struct DebugDraw {
@@ -78,7 +80,7 @@ impl DebugDraw {
     }
 }
 
-/// 调试插件：`toggle_key`（默认 F1）开关面板。应在 `GfxPlugin` 之后添加。对应 UC-70、UC-71、UC-72。
+/// 调试插件：`toggle_key`（默认 F1）开关面板。对应 UC-70、UC-71、UC-72。
 #[derive(Clone, Copy, Debug)]
 pub struct DevtoolsPlugin {
     /// 面板开关键。
@@ -98,8 +100,10 @@ struct DevtoolsState {
     open: bool,
     toggle_key: Key,
     real_dts: VecDeque<f32>,
-    last_tick: u64,
-    ticks_this_frame: u64,
+    ticks_this_frame: u32,
+    entities: usize,
+    draw_cmds: usize,
+    scenes: Vec<&'static str>,
 }
 
 impl Plugin for DevtoolsPlugin {
@@ -113,12 +117,14 @@ impl Plugin for DevtoolsPlugin {
                 open: false,
                 toggle_key: self.toggle_key,
                 real_dts: VecDeque::with_capacity(60),
-                last_tick: 0,
+                entities: 0,
+                draw_cmds: 0,
+                scenes: Vec::new(),
                 ticks_this_frame: 0,
             })
             .add_system(Stage::Update, toggle_system)
-            .add_system(Stage::Render, debug_draw_system)
-            .add_system(Stage::Render, stats_system);
+            .set_boundary(FrameBoundary::FinishDraw, debug_draw_system)
+            .set_boundary(FrameBoundary::CollectStats, stats_system);
         add_ui_hook(app, devtools_ui);
     }
 }
@@ -161,13 +167,22 @@ fn debug_draw_system(world: &mut World) {
 
 fn stats_system(world: &mut World) {
     let time = *world.resources.expect::<Time>();
+    let entities = world.entity_count();
+    let draw_cmds = world.resources.get::<DrawList>().map_or(0, DrawList::len);
+    let mut scenes = std::mem::take(&mut world.resources.expect_mut::<DevtoolsState>().scenes);
+    scenes.clear();
+    if let Some(stack) = world.resources.get::<SceneStack>() {
+        scenes.extend(stack.iter_names());
+    }
     let state = world.resources.expect_mut::<DevtoolsState>();
     if state.real_dts.len() == 60 {
         state.real_dts.pop_front();
     }
     state.real_dts.push_back(time.real_dt);
-    state.ticks_this_frame = time.fixed_tick - state.last_tick;
-    state.last_tick = time.fixed_tick;
+    state.ticks_this_frame = time.ticks_this_frame;
+    state.entities = entities;
+    state.draw_cmds = draw_cmds;
+    state.scenes = scenes;
 }
 
 fn devtools_ui(world: &mut World, ctx: &egui::Context) {
@@ -177,16 +192,15 @@ fn devtools_ui(world: &mut World, ctx: &egui::Context) {
     if !state.open {
         return;
     }
+    // 面板显示实时统计。重排会使旧遍的回调过期，每遍都要续约。
+    ctx.request_repaint();
     let avg_dt = state.real_dts.iter().sum::<f32>() / state.real_dts.len().max(1) as f32;
     let ticks = state.ticks_this_frame;
-    let mut time = *world.resources.expect::<Time>();
-    let entities = world.entity_count();
-    let draw_cmds = world.resources.get::<DrawList>().map_or(0, DrawList::len);
-    let scenes = world
-        .resources
-        .get::<SceneStack>()
-        .map(SceneStack::names)
-        .unwrap_or_default();
+    let time = *world.resources.expect::<Time>();
+    let mut scale = time.time_scale;
+    let entities = state.entities;
+    let draw_cmds = state.draw_cmds;
+    let scenes = state.scenes.join(" > ");
     let mut debug_on = world
         .resources
         .get::<DebugDraw>()
@@ -200,26 +214,46 @@ fn devtools_ui(world: &mut World, ctx: &egui::Context) {
             ui.label(format!("FPS {fps:.1}   frame {:.2} ms", avg_dt * 1000.0));
             ui.label(format!("tick {}   ticks/frame {ticks}", time.fixed_tick));
             ui.label(format!("entities {entities}   draw cmds {draw_cmds}"));
-            ui.add(egui::Slider::new(&mut time.time_scale, 0.0..=4.0).text("time scale"));
+            if ui
+                .add(egui::Slider::new(&mut scale, 0.0..=4.0).text("time scale"))
+                .changed()
+            {
+                world.resources.expect_mut::<Time>().time_scale = scale;
+            }
+            let control = world.resources.expect_mut::<SimulationControl>();
+            let reasons = control.reasons();
+            ui.label(format!(
+                "paused: debug {}  scene {}  focus {}",
+                reasons.debug, reasons.scene, reasons.focus
+            ));
             ui.horizontal(|ui| {
+                let debug = control.pending_debug_pause().unwrap_or(reasons.debug);
                 if ui
-                    .button(if time.paused { "Resume" } else { "Pause" })
+                    .button(if debug { "Resume debug" } else { "Pause debug" })
                     .clicked()
                 {
-                    time.paused = !time.paused;
+                    control.set_debug_paused(!debug);
                 }
-                if ui.button("Step").clicked() {
-                    time.step_once = true;
+                if ui
+                    .add_enabled(
+                        control.can_step() && control.pending_debug_pause() != Some(false),
+                        egui::Button::new("Step"),
+                    )
+                    .clicked()
+                {
+                    control.request_step();
                 }
             });
+            ui.label(format!(
+                "pending: debug {:?}  focus policy {:?}  step {}",
+                control.pending_debug_pause(),
+                control.pending_focus_policy(),
+                control.step_pending()
+            ));
             ui.checkbox(&mut debug_on, "DebugDraw");
-            ui.label(format!("scenes: {}", scenes.join(" > ")));
+            ui.label(format!("scenes: {scenes}"));
         });
 
-    let t = world.resources.expect_mut::<Time>();
-    t.time_scale = time.time_scale;
-    t.paused = time.paused;
-    t.step_once = time.step_once;
     if let Some(debug) = world.resources.get_mut::<DebugDraw>()
         && debug.enabled() != debug_on
     {
@@ -274,6 +308,37 @@ mod tests {
         assert_eq!(debug_cmds(&mut app), 3);
         app.frame(FrameInput::default());
         assert_eq!(debug_cmds(&mut app), 3, "每帧清空后重新提交");
+    }
+
+    #[test]
+    fn stats_snapshot_includes_late_debug_commands_and_final_scene() {
+        struct TestScene;
+        impl trellia_scene::Scene for TestScene {
+            fn name(&self) -> &'static str {
+                "Test"
+            }
+        }
+        let mut app = App::new();
+        app.add_plugin(DevtoolsPlugin::default())
+            .add_plugin(trellia_scene::ScenePlugin::new(TestScene))
+            .add_plugin(GfxPlugin::new(Vec2::splat(100.0)))
+            .add_system(Stage::PostUpdate, |w| {
+                w.commands.spawn((42_u32,));
+                w.resources
+                    .expect_mut::<trellia_scene::SceneCommands>()
+                    .push(TestScene);
+            })
+            .add_system(Stage::Render, push_debug);
+        app.world_mut()
+            .resources
+            .expect_mut::<DebugDraw>()
+            .set_enabled(true);
+        app.frame(FrameInput::default());
+        let state = app.world().resources.expect::<DevtoolsState>();
+        assert_eq!(state.scenes, ["Test", "Test"]);
+        assert_eq!(state.entities, 1);
+        assert_eq!(state.draw_cmds, 3);
+        assert_eq!(state.ticks_this_frame, 0);
     }
 
     #[test]

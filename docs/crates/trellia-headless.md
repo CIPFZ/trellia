@@ -1,33 +1,19 @@
-# trellia-headless 使用说明
+# trellia-headless 使用指南
 
-无窗口后端：`trellia::run_headless(app)` 或 `HeadlessRunner::new(app)`（启动错误时 panic）。
+[最小示例](../../crates/trellia-headless/README.md) · [全部模块](../../README.md#模块)
 
-## 推进
+`frame()` 默认输入 1/60 秒。`click` 用逻辑坐标，`press_key` 和它都直达游戏。`frame_with` 使用物理像素事件。验证真实控件用 `frame_ui(raw, dt)`，坐标单位为 egui 点。两条路径共用按 dt 推进的虚拟时钟。
 
-- `frame()`：`real_dt = 1/60`，恰好 1 tick；`frames(n)`；`frame_with(FrameInput)` 自定义输入。
-- `click(logical_pos)`：同帧按下 + 释放左键，鼠标停留在该位置；`press_key(key)` 同理。
+先空帧建立布局，再跨帧按下、移动与释放。UI 重排只推进一次 App。混合入口失焦或离窗会取消旧捕获。调用 `take_audio_log` 取走累计请求，长测中定期清空。
 
-## 观察
-
-- `last_draw_list()`：上一帧排序后的绘制命令（占位渲染断言）。
-- `take_audio_log()`：累积的音频请求。
-- `snapshot()`：按登记顺序逐类型、类型内按 Entity 升序写出的字节；`register_snapshot::<T>()`
-  登记组件（`T: Snapshot`），`Transform2D` 默认已登记。
+`snapshot` 只包含登记的组件，按登记顺序与实体顺序写入。请额外核对业务资源、随机进度和待处理命令。
 
 ```rust
-use trellia_headless::{HeadlessRunner, Snapshot};
-struct Hp(u16);
-impl Snapshot for Hp { fn write(&self, out: &mut Vec<u8>) { out.extend(self.0.to_le_bytes()); } }
-fn run() -> Vec<u8> {
-    let mut r = HeadlessRunner::new(trellia_core::App::new());
-    r.register_snapshot::<Hp>();
-    r.frames(600);
-    r.snapshot()
-}
-assert_eq!(run(), run());
+use trellia_core::{App, FrameInput, Time};
+use trellia_headless::HeadlessRunner;
+
+let mut runner = HeadlessRunner::new(App::new());
+runner.frame_with(FrameInput::default());
+let clock = runner.app().world().resources.expect::<Time>();
+assert_eq!(clock.ticks_this_frame, 0);
 ```
-
-## UI
-
-每帧以 `egui::Context::run_ui` 执行全部 UI 回调（场景 `ui`、调试面板），不渲染；
-`RawInput.time` 由帧号推导，不读系统时钟。

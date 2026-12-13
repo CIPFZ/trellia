@@ -1,36 +1,18 @@
-# trellia-egui 使用说明
+# trellia-egui 使用指南
 
-## 入口
+[最小示例](../../crates/trellia-egui/README.md) · [全部模块](../../README.md#模块)
 
-通常经门面调用：`trellia::run_egui(app, trellia::RunConfig { .. })`。
+安装与 RunConfig 逻辑尺寸相同的 GfxPlugin。默认持续重绘并请求垂直同步。`WhenFrozen` 只在明确冻结且无待办时等待。每遍 UI 为平滑动画申请重绘，定时动画按绝对期限剩余时间续约。只有明确隐藏且仅运行 logic 的间隔触发一次时钟重置。
 
-组装顺序：`AssetsPlugin { root: cfg.asset_root.clone() }` → `GfxPlugin::new(cfg.logical_size)` →
-游戏插件 → `run_egui`。`run_egui` 不会替你添加插件（ADR-005）。
+首帧前、能力变化或请求重选后，用 `TexturePreflight` 对已准备的整组调用 `TextureLimits::check`。真实上限未知时使用框架有效值。必需项错误中止推进，可选组整体回退，独立坏图显示交叉占位。查 `TextureDiagnostics` 定位问题。提交给 egui 不保证 GPU 已完成上传。
 
-## 每帧流程
-
-1. 从 egui 输入构造 `FrameInput`（物理像素；过滤按键重复；指针在 egui 上时不转发按下）。
-2. `App::frame`。
-3. 把排序后的 `DrawList` 画到根 UI 的 Painter：先整屏填黑，再按视口裁剪绘制；
-   连续同纹理精灵合并为一个 Mesh。
-4. 更新 `WindowStatus.cpu_frame_ms`，标题变化时下发 `ViewportCommand::Title`。
-5. `exit_requested` 时关闭窗口；`request_repaint` 保持持续重绘。
-
-## 帧耗时
-
-`WindowStatus.cpu_frame_ms` 取 eframe 的 `cpu_usage`（整帧 CPU 时间，不含 vsync 等待），
-可显示在标题栏：
+首帧或尺寸、缩放变化帧先建立 UI 布局。`RunConfig.font_path` 可提供有授权的回退字体。
 
 ```rust
-use trellia::egui_backend::WindowStatus;
-fn title(world: &mut trellia::core::World) {
-    if let Some(s) = world.resources.get_mut::<WindowStatus>() {
-        s.title = format!("game | {:.2} ms", s.cpu_frame_ms);
-    }
-}
+use trellia_core::App;
+use trellia_egui::{RepaintPolicy, TextureLimits};
+
+let mut app = App::new();
+app.insert_resource(RepaintPolicy::WhenFrozen);
+assert!(app.world().resources.get::<TextureLimits>().is_none());
 ```
-
-## 无 GPU 环境
-
-使用 glow，可在 Xvfb + Mesa 软件渲染下运行：
-`xvfb-run cargo run --example sprites`（Linux CI / 远程机器冒烟检查）。

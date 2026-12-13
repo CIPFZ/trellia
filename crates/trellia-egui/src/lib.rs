@@ -12,18 +12,25 @@
 
 mod audio;
 mod fonts;
-mod input_map;
 mod paint;
+mod repaint;
+pub use repaint::RepaintPolicy;
+mod texture;
+
+use texture::WindowTextures;
+pub use texture::{
+    TextureDiagnostics, TextureIssue, TextureLimits, TexturePreflight, TextureReason, TextureStage,
+};
 
 pub use audio::RodioBackend;
 pub use fonts::{CJK_FONT_NAME, font_definitions};
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail};
-use trellia_assets::{Assets, Handle, Image};
+use trellia_assets::{Assets, Image};
 use trellia_audio::{AudioBackend, AudioClip, AudioQueue};
 use trellia_core::{App, Vec2};
 use trellia_gfx::{DrawList, Viewport};
@@ -72,7 +79,8 @@ pub struct WindowStatus {
 ///
 /// # Errors
 ///
-/// App 记录了启动期错误、未添加 `GfxPlugin`、`logical_size` 不一致，或 eframe 初始化失败时返回错误。
+/// App 启动错误、缺少 `GfxPlugin`、`logical_size` 不一致、eframe 初始化失败，
+/// 或根窗口能力与必需纹理预检失败时返回错误。后两类纹理错误可下转为 [TextureIssue]。
 pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
@@ -114,23 +122,75 @@ pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
         None => None,
     };
     let title = cfg.title.clone();
-    eframe::run_native(
+    // run_native 返回后仍可取回首个失败，状态仅属于本次运行。
+    let fatal = std::sync::Arc::new(std::sync::OnceLock::new());
+    let channel = fatal.clone();
+    let result = eframe::run_native(
         &cfg.title,
         options,
         Box::new(move |cc| {
+            cc.egui_ctx.add_plugin(trellia_scene::EguiInput::default());
             if let Some(bytes) = font {
                 fonts::setup_fonts(&cc.egui_ctx, bytes);
             }
-            Ok(Box::new(EguiApp::new(app, title)))
+            let mut backend = EguiApp::new(app, title);
+            backend.window.fatal = channel;
+            Ok(Box::new(backend))
         }),
-    )
-    .map_err(|e| anyhow!("eframe 运行失败: {e}"))
+    );
+    finish_window(result, fatal.get())
 }
 
-struct EguiApp {
+// eframe 的 AppCreation 将原始错误装箱。显式保留 source 以便调用方检查根因类型。
+#[derive(Debug)]
+struct CreationError(Box<dyn std::error::Error + Send + Sync>);
+impl std::fmt::Display for CreationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("创建应用失败")
+    }
+}
+impl std::error::Error for CreationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+fn finish_window(result: eframe::Result, first: Option<&TextureIssue>) -> anyhow::Result<()> {
+    if let Some(issue) = first {
+        return Err(issue.clone().into());
+    }
+    result.map_err(|error| {
+        // NoGlutinConfigs 的源不要求 Send + Sync，跨 anyhow 边界保留其逐层文本。
+        let cause = match error {
+            eframe::Error::AppCreation(e) => anyhow::Error::new(CreationError(e)),
+            eframe::Error::Winit(e) => anyhow::Error::new(e).context("创建窗口"),
+            eframe::Error::WinitEventLoop(e) => anyhow::Error::new(e).context("窗口事件循环"),
+            eframe::Error::Glutin(e) => anyhow::Error::new(e).context("GL 上下文"),
+            eframe::Error::OpenGL(e) => anyhow::Error::new(e).context("Glow Painter"),
+            eframe::Error::NoGlutinConfigs(template, e) => {
+                let mut chain = Vec::new();
+                let mut source = e.as_ref();
+                while let Some(next) = source.source() {
+                    chain.push(source.to_string());
+                    source = next;
+                }
+                let mut cause = anyhow::Error::msg(source.to_string());
+                for message in chain.into_iter().rev() {
+                    cause = cause.context(message);
+                }
+                cause.context(format!("没有匹配的 GL 配置 {template:?}"))
+            }
+        };
+        cause.context("Glow 窗口初始化或运行失败")
+    })
+}
+
+struct EguiApp<B = RodioBackend> {
     app: App,
-    audio: RodioBackend,
-    textures: HashMap<Handle<Image>, egui::TextureHandle>,
+    audio: B,
+    window: WindowTextures,
+    textures: paint::TextureCache,
+    repaint: repaint::WindowRepaint,
     last_frame: Option<Instant>,
     shown_title: String,
     frame_ms: VecDeque<f32>,
@@ -138,10 +198,19 @@ struct EguiApp {
 
 impl EguiApp {
     fn new(app: App, title: String) -> Self {
+        Self::with_audio(app, title, RodioBackend::new())
+    }
+}
+
+impl<B: AudioBackend> EguiApp<B> {
+    fn with_audio(mut app: App, title: String, audio: B) -> Self {
+        app.insert_resource(TextureDiagnostics::default());
         Self {
             app,
-            audio: RodioBackend::new(),
-            textures: HashMap::new(),
+            audio,
+            window: WindowTextures::default(),
+            textures: paint::TextureCache::default(),
+            repaint: Default::default(),
             last_frame: None,
             shown_title: title,
             frame_ms: VecDeque::with_capacity(60),
@@ -165,20 +234,50 @@ impl EguiApp {
         }
     }
 
-    fn paint(&mut self, ui: &egui::Ui) {
+    // 重排只重复构建显示内容。模拟、输入和音频消费每个外层帧各一次。
+    fn run_pass(&mut self, ui: &egui::Ui, dt: f32) -> Option<bool> {
+        let ctx = ui.ctx();
+        let first = ctx.current_pass_index() == 0;
+        let limits = self.window.limits(ctx.input(|i| i.max_texture_side));
+        if first && self.window.fatal.get().is_none() {
+            self.window.before_frame(self.app.world_mut(), limits);
+        }
+        if self.window.fatal.get().is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return None;
+        }
+        let exit = first.then(|| {
+            self.repaint.before_game(self.app.world_mut());
+            let input = trellia_scene::EguiInput::collect(ctx, dt);
+            self.app.frame(input).exit_requested
+        });
+        self.paint(ui, limits);
+        trellia_scene::run_ui_hooks(self.app.world_mut(), ctx);
+        if exit.is_some() {
+            self.play_audio();
+        }
+        exit
+    }
+
+    fn paint(&mut self, ui: &egui::Ui, limits: TextureLimits) {
         let ctx = ui.ctx();
         let world = self.app.world_mut();
         let viewport = *world.resources.expect::<Viewport>();
         let Some(mut list) = world.resources.remove::<DrawList>() else {
+            world
+                .resources
+                .expect_mut::<TextureDiagnostics>()
+                .update(Default::default());
             return;
         };
         let cmds = list.sorted();
-        paint::upload_textures(
-            ctx,
-            cmds,
-            world.resources.get::<Assets<Image>>(),
-            &mut self.textures,
-        );
+        let issues =
+            self.textures
+                .prepare(ctx, cmds, world.resources.get::<Assets<Image>>(), limits);
+        world
+            .resources
+            .expect_mut::<TextureDiagnostics>()
+            .update(issues);
         let map = paint::Mapper {
             viewport,
             pixels_per_point: ctx.pixels_per_point(),
@@ -192,21 +291,47 @@ impl EguiApp {
     }
 }
 
-impl eframe::App for EguiApp {
+impl<B: AudioBackend> eframe::App for EguiApp<B> {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if raw.viewport_id == egui::ViewportId::ROOT {
+            self.repaint.begin_input();
+        }
+        self.window.observe(raw);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.repaint.logic(self.app.world(), ctx);
+        if self.window.fatal.get().is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let started = Instant::now();
+        self.ui_at(ui, frame, Instant::now());
+    }
+}
+
+impl<B: AudioBackend> EguiApp<B> {
+    fn ui_at(&mut self, ui: &egui::Ui, frame: &eframe::Frame, started: Instant) {
+        self.repaint.root_ui();
         let real_dt = self
             .last_frame
             .map_or(0.0, |t| started.duration_since(t).as_secs_f32());
-        self.last_frame = Some(started);
-        let ctx = ui.ctx().clone();
+        let ctx = ui.ctx();
+        if let Some(exit) = self.run_pass(ui, real_dt) {
+            self.last_frame = Some(started);
+            self.sync_status(ctx, frame, started);
+            if exit && !self.repaint.closing {
+                self.repaint.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        if self.window.fatal.get().is_none() && !self.repaint.closing {
+            repaint::schedule(self.app.world(), ctx, &self.shown_title);
+        }
+    }
 
-        let input = input_map::collect_frame_input(&ctx, real_dt);
-        let exit = self.app.frame(input).exit_requested;
-        self.paint(ui);
-        trellia_scene::run_ui_hooks(self.app.world_mut(), &ctx);
-        self.play_audio();
-
+    fn sync_status(&mut self, ctx: &egui::Context, frame: &eframe::Frame, started: Instant) {
         // 优先使用 eframe 统计的上一帧完整 CPU 耗时（含 tessellation 与绘制提交，不含 vsync 等待）
         let ms = frame
             .info()
@@ -225,10 +350,6 @@ impl eframe::App for EguiApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(status.title.clone()));
             }
         }
-        if exit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        ctx.request_repaint();
     }
 }
 
@@ -257,4 +378,178 @@ mod tests {
         let err = run(app, RunConfig::default()).unwrap_err();
         assert!(err.to_string().contains("logical_size"), "{err}");
     }
+
+    #[test]
+    fn window_first_ui_drains_once_and_relayout_defers_only_new_requests() {
+        use trellia_audio::{AudioBus, AudioPlugin, AudioRequest};
+        use trellia_core::Time;
+        #[derive(Default)]
+        struct Recorder(Vec<AudioRequest>);
+        impl AudioBackend for Recorder {
+            fn handle(&mut self, req: AudioRequest, _: &Assets<AudioClip>) {
+                self.0.push(req);
+            }
+        }
+        for first_writes in [false, true] {
+            let mut app = App::new();
+            app.add_plugin(trellia_gfx::GfxPlugin::new(Vec2::new(1280.0, 720.0)))
+                .add_plugin(AudioPlugin)
+                .insert_resource(first_writes);
+            trellia_scene::add_ui_hook(&mut app, |w, ctx| {
+                if w.resources.expect::<Time>().frame != 1 {
+                    return;
+                }
+                let first = *w.resources.expect::<bool>();
+                if ctx.current_pass_index() != 0 {
+                    let pending = w.resources.expect::<AudioQueue>().peek().len();
+                    w.resources.insert(pending);
+                }
+                let q = w.resources.expect_mut::<AudioQueue>();
+                if ctx.current_pass_index() == 0 {
+                    if first {
+                        q.stop_music();
+                        q.stop_music();
+                    }
+                    ctx.request_discard("C3");
+                } else {
+                    if first {
+                        q.set_bus_volume(AudioBus::Sfx, 0.5);
+                    } else {
+                        q.stop_music();
+                    }
+                }
+            });
+            let mut backend = EguiApp::with_audio(app, String::new(), Recorder::default());
+            let ctx = egui::Context::default();
+            ctx.add_plugin(trellia_scene::EguiInput::default());
+            let mut passes = 0;
+            for frame in 1..=3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    passes += 1;
+                    backend.run_pass(ui, 0.0);
+                });
+                out.textures_delta.clear();
+                let res = &backend.app.world().resources;
+                assert_eq!(res.expect::<Time>().frame, frame);
+                assert_eq!(*res.expect::<usize>(), 0);
+                assert_eq!(
+                    res.expect::<AudioQueue>().peek().len(),
+                    usize::from(frame == 1)
+                );
+                let actual = std::mem::take(&mut backend.audio.0);
+                match (frame, first_writes) {
+                    (1, true) => assert!(matches!(
+                        actual.as_slice(),
+                        [AudioRequest::StopMusic, AudioRequest::StopMusic]
+                    )),
+                    (2, true) => assert!(matches!(
+                        actual.as_slice(),
+                        [AudioRequest::SetBusVolume { .. }]
+                    )),
+                    (2, false) => assert!(matches!(actual.as_slice(), [AudioRequest::StopMusic])),
+                    _ => assert!(actual.is_empty()),
+                }
+            }
+            assert_eq!(passes, 4);
+        }
+    }
+
+    #[test]
+    fn window_relayout_consumes_one_debug_step_and_keeps_next_request() {
+        use trellia_core::{SimulationControl, Time};
+        let mut app = App::new();
+        app.add_plugin(trellia_gfx::GfxPlugin::new(Vec2::new(1280.0, 720.0)));
+        let c = app.world_mut().resources.expect_mut::<SimulationControl>();
+        c.set_debug_paused(true);
+        c.request_step();
+        let mut backend = EguiApp::with_audio(app, String::new(), RodioBackend::silent());
+        let ctx = egui::Context::default();
+        ctx.add_plugin(trellia_scene::EguiInput::default());
+        let mut passes = 0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            passes += 1;
+            backend.run_pass(ui, 0.0);
+            if ui.ctx().current_pass_index() == 0 {
+                backend
+                    .app
+                    .world_mut()
+                    .resources
+                    .expect_mut::<SimulationControl>()
+                    .request_step();
+                ui.ctx().request_discard("B4 单步重排");
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(passes, 2);
+        let res = &backend.app.world().resources;
+        assert_eq!(
+            (res.expect::<Time>().frame, res.expect::<Time>().fixed_tick),
+            (1, 1)
+        );
+        assert!(res.expect::<SimulationControl>().step_pending());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            backend.run_pass(ui, 0.0);
+        });
+        output.textures_delta.clear();
+        let res = &backend.app.world().resources;
+        assert_eq!(
+            (res.expect::<Time>().frame, res.expect::<Time>().fixed_tick),
+            (2, 2)
+        );
+        assert!(!res.expect::<SimulationControl>().step_pending());
+    }
+
+    #[test]
+    fn window_relayout_does_not_step_or_inject_twice() {
+        use trellia_core::{Input, MouseButton, Time};
+        let mut app = App::new();
+        app.add_plugin(trellia_gfx::GfxPlugin::new(Vec2::new(1280.0, 720.0)));
+        let mut backend = EguiApp::with_audio(app, String::new(), RodioBackend::silent());
+        let ctx = egui::Context::default();
+        ctx.add_plugin(trellia_scene::EguiInput::default());
+        let mut passes = 0;
+        for i in 0..2 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                ..Default::default()
+            };
+            if i == 1 {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: egui::pos2(100.0, 200.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+            }
+            let mut out = ctx.run_ui(raw, |ui| {
+                passes += 1;
+                backend.run_pass(ui, Time::FIXED_DT);
+                if i == 1 && ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("B2 重排");
+                }
+            });
+            out.textures_delta.clear();
+        }
+        let res = &backend.app.world().resources;
+        assert_eq!(passes, 3);
+        assert_eq!(
+            (res.expect::<Time>().frame, res.expect::<Time>().fixed_tick),
+            (2, 2)
+        );
+        assert_eq!(
+            res.expect::<Input>()
+                .presses(MouseButton::Left)
+                .collect::<Vec<_>>(),
+            [Vec2::new(100.0, 200.0)]
+        );
+    }
 }
+
+#[cfg(test)]
+mod d4_tests;
+
+#[cfg(test)]
+mod e2_tests;

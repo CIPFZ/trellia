@@ -106,6 +106,15 @@ impl RodioBackend {
                 None
             }
         };
+        Self::from_device(device)
+    }
+
+    #[cfg(test)]
+    pub(super) fn silent() -> Self {
+        Self::from_device(None)
+    }
+
+    fn from_device(device: Option<rodio::MixerDeviceSink>) -> Self {
         Self {
             device,
             music: None,

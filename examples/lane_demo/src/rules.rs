@@ -211,13 +211,38 @@ pub fn lane(world: &World) -> Option<(Entity, LaneState)> {
         .map(|(e, s)| (e, *s))
 }
 
-fn play(world: &mut World, clip: impl Fn(&LaneAssets) -> Handle<AudioBytes>) {
-    let Some(assets) = world.resources.get::<LaneAssets>().copied() else {
-        return;
-    };
-    if let Some(queue) = world.resources.get_mut::<AudioQueue>() {
-        queue.play_sfx(clip(&assets));
-    }
+/// 已发生的战斗事实（UC-10、13、50、53）。按 TickRecord 的 tick 和 ordinal 读取。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaneFact {
+    /// 本 World 中本次进入战斗时创建的 LaneState 实体，包含世代。
+    pub battle: Entity,
+    /// 发射位置或命中时的弹丸位置，在实体删除后仍可读取。
+    pub position: Vec2,
+    /// 本次实际发生的规则动作。
+    pub kind: LaneFactKind,
+}
+
+/// 发射和命中共用一个有序通道（UC-10、50、53）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneFactKind {
+    /// 炮塔已生成弹丸。
+    Shot {
+        /// 发射者。
+        turret: Entity,
+        /// 新弹丸。
+        projectile: Entity,
+    },
+    /// 弹丸已对存活目标造成伤害。
+    Hit {
+        /// 命中的弹丸。
+        projectile: Entity,
+        /// 被命中的行者。
+        target: Entity,
+        /// 本次实际扣除的生命。
+        damage: u8,
+        /// 本次命中结算后的生命。
+        remaining_hp: u8,
+    },
 }
 
 /// 推进一个 tick 的对局逻辑。由 `BattleScene::fixed_update` 调用。
@@ -235,8 +260,8 @@ pub fn battle_tick(world: &mut World) -> Option<Outcome> {
     place_turrets(world, &mut state);
     spawn_walkers(world, &mut state);
     apply_bites(world);
-    fire_turrets(world, &mut state);
-    move_projectiles(world, &mut state);
+    fire_turrets(world, lane_entity, &mut state);
+    move_projectiles(world, lane_entity, &mut state);
     move_walkers(world);
     check_outcome(world, &mut state);
     if let Some(mut s) = world.get_mut::<LaneState>(lane_entity) {
@@ -301,8 +326,8 @@ fn spawn_walkers(world: &mut World, state: &mut LaneState) {
 
 /// 动画事件帧 `bite_hit` 才真正扣血（UC-23）。
 fn apply_bites(world: &mut World) {
-    let events: Vec<AnimationEvent> = world.events.get_mut::<AnimationEvent>().drain().collect();
-    for ev in events {
+    for record in world.events.this_tick::<AnimationEvent>() {
+        let ev = &record.value;
         if ev.event != BITE_EVENT {
             continue;
         }
@@ -310,8 +335,8 @@ fn apply_bites(world: &mut World) {
         else {
             continue;
         };
-        let destroyed = match world.get_mut::<Turret>(target) {
-            Some(mut turret) if turret.hp > 0 => {
+        let destroyed = match world.entities.get::<&mut Turret>(target) {
+            Ok(mut turret) if turret.hp > 0 => {
                 turret.hp -= 1;
                 turret.hp == 0
             }
@@ -323,7 +348,7 @@ fn apply_bites(world: &mut World) {
     }
 }
 
-fn fire_turrets(world: &mut World, state: &mut LaneState) {
+fn fire_turrets(world: &mut World, battle: Entity, state: &mut LaneState) {
     let walker_xs: Vec<f32> = world
         .query::<(&Transform2D, &Walker)>()
         .iter()
@@ -331,26 +356,32 @@ fn fire_turrets(world: &mut World, state: &mut LaneState) {
         .map(|(t, _)| t.pos.x)
         .collect();
     let mut shots = Vec::new();
-    for (t, turret) in world.entities.query_mut::<(&Transform2D, &mut Turret)>() {
+    for (id, t, turret) in world
+        .entities
+        .query_mut::<(Entity, &Transform2D, &mut Turret)>()
+    {
         if turret.fire.tick() && turret.hp > 0 && walker_xs.iter().any(|&x| x > t.pos.x) {
-            shots.push(t.pos);
+            shots.push((id, t.pos));
         }
     }
-    for pos in shots {
-        world.spawn((Transform2D::new(pos), Projectile));
+    for (turret, position) in shots {
+        let projectile = world.spawn((Transform2D::new(position), Projectile));
         state.shots += 1;
-        play(world, |a| a.blip);
+        world.events.emit_tick(LaneFact {
+            battle,
+            position,
+            kind: LaneFactKind::Shot { turret, projectile },
+        });
     }
 }
 
-fn move_projectiles(world: &mut World, state: &mut LaneState) {
+fn move_projectiles(world: &mut World, battle: Entity, state: &mut LaneState) {
     let mut walkers: Vec<(Entity, f32, u8)> = world
         .query::<(Entity, &Transform2D, &Walker)>()
         .iter()
         .filter(|(_, _, w)| w.hp > 0)
         .map(|(e, t, w)| (e, t.pos.x, w.hp))
         .collect();
-    let mut hits = 0;
     for (e, t, _) in world
         .entities
         .query_mut::<(Entity, &mut Transform2D, &Projectile)>()
@@ -365,9 +396,20 @@ fn move_projectiles(world: &mut World, state: &mut LaneState) {
             .iter_mut()
             .filter(|(_, wx, hp)| *hp > 0 && (wx - x).abs() <= WALKER_HALF_WIDTH)
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((_, _, hp)) = target {
-            *hp = hp.saturating_sub(PROJECTILE_DAMAGE);
-            hits += 1;
+        if let Some((target, _, hp)) = target {
+            let damage = PROJECTILE_DAMAGE.min(*hp);
+            *hp -= damage;
+            state.hits += 1;
+            world.events.emit_tick(LaneFact {
+                battle,
+                position: t.pos,
+                kind: LaneFactKind::Hit {
+                    projectile: e,
+                    target: *target,
+                    damage,
+                    remaining_hp: *hp,
+                },
+            });
             world.commands.despawn(e);
         }
     }
@@ -379,10 +421,6 @@ fn move_projectiles(world: &mut World, state: &mut LaneState) {
             world.commands.despawn(e);
             state.killed += 1;
         }
-    }
-    state.hits += hits;
-    for _ in 0..hits {
-        play(world, |a| a.hit);
     }
 }
 

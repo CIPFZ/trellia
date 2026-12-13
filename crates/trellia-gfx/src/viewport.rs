@@ -12,7 +12,7 @@ use crate::Rect;
 pub struct Viewport {
     /// 设计分辨率（如 1280 × 720）。
     pub logical_size: Vec2,
-    /// 当前窗口物理像素尺寸，每帧由 `Stage::First` 从输入更新。
+    /// 当前窗口物理像素尺寸，每帧由 `PrepareInput` 从输入更新。
     pub window_size_px: Vec2,
     /// `min(window.x / logical.x, window.y / logical.y)`。
     pub scale: f32,
@@ -61,18 +61,18 @@ impl Viewport {
     }
 }
 
-/// `Stage::First`：按本帧窗口尺寸更新视口，并把鼠标位置改写为逻辑坐标（ADR-003）。
+/// `PrepareInput`：按本帧窗口尺寸更新视口，并把鼠标位置改写为逻辑坐标（ADR-014）。
 pub(crate) fn viewport_system(world: &mut World) {
-    let (window, mouse_px) = {
-        let input = world.resources.expect::<Input>();
-        (input.window_size_px, input.mouse_pos_px)
-    };
+    let window = world.resources.expect::<Input>().window_size_px;
     let Some(viewport) = world.resources.get_mut::<Viewport>() else {
         return;
     };
     viewport.set_window_size(window);
     let viewport = *viewport;
-    world.resources.expect_mut::<Input>().mouse_pos = mouse_px.map(|p| viewport.px_to_logical(p));
+    world.resources.expect_mut::<Input>().map_pointer_positions(
+        |p| viewport.px_to_logical(p),
+        |p| window.x > 0.0 && window.y > 0.0 && viewport.logical_rect().contains(p),
+    );
 }
 
 #[cfg(test)]

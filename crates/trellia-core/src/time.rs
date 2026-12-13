@@ -15,12 +15,14 @@ pub struct Time {
     pub real_dt: f32,
     /// 时间缩放，默认 1.0；App 使用时钳制到 `[0.0, 4.0]`。
     pub time_scale: f32,
-    /// 为 true 时 FixedUpdate 不执行，Update / Render 照常。
-    pub paused: bool,
+    /// 本次外帧实际执行的 tick 数，不含帧外 step_ticks（UC-70）。
+    pub ticks_this_frame: u32,
+    /// 本帧冻结、单步或跨暂停恢复而未累加的真实秒数，未缩放（UC-11）。
+    pub discarded_real_dt: f32,
+    /// 本帧达到追帧上限后舍弃的模拟秒数，已缩放（UC-10）。
+    pub dropped_simulation_dt: f32,
     /// 本帧渲染插值因子，范围 `[0, 1)`。
     pub alpha: f32,
-    /// 为 true 时无视 `paused` 执行恰好 1 个 tick 后复位。
-    pub step_once: bool,
 }
 
 impl Time {
@@ -36,9 +38,10 @@ impl Default for Time {
             frame: 0,
             real_dt: 0.0,
             time_scale: 1.0,
-            paused: false,
+            ticks_this_frame: 0,
+            discarded_real_dt: 0.0,
+            dropped_simulation_dt: 0.0,
             alpha: 0.0,
-            step_once: false,
         }
     }
 }

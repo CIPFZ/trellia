@@ -96,7 +96,8 @@ impl Animator {
     }
 }
 
-/// 动画事件：实体进入了带 `event` 的帧（UC-23）。由 `animation_system` 发送。
+/// 动画事件：实体进入了带 `event` 的帧（UC-23）。仅写入固定更新通道。
+/// 规则在动画系统之后用 `this_tick` 读取，呈现用 `frame_batch`，纯模拟用 `App::step_ticks_with`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnimationEvent {
     /// 播放动画的实体。
@@ -128,7 +129,7 @@ pub(crate) fn animation_system(world: &mut World) {
             let frame = &clip.frames[index];
             sprite.frame = frame.atlas_frame;
             if let Some(event) = &frame.event {
-                world.events.send(AnimationEvent {
+                world.events.emit_tick(AnimationEvent {
                     entity,
                     event: event.clone(),
                 });
@@ -320,27 +321,23 @@ mod tests {
     fn animator_event_fires_once_per_entry() {
         let (mut app, e) = setup(&[(2, None), (3, Some("hit"))], true);
         let mut counts = Vec::new();
-        for _ in 0..8 {
-            app.step_ticks(1);
-            // step_ticks 不翻页事件，故此处为累计数
-            counts.push(app.world().events.get::<AnimationEvent>().iter().count());
-        }
-        // 第 2 tick 进入帧 1（发送），停留到第 5 tick；第 7 tick 再次进入
-        assert_eq!(counts, vec![0, 1, 1, 1, 1, 1, 2, 2]);
-        let first = app
-            .world()
-            .events
-            .get::<AnimationEvent>()
-            .iter()
-            .next()
-            .cloned();
-        assert_eq!(
-            first,
-            Some(AnimationEvent {
-                entity: e,
-                event: "hit".into()
-            })
-        );
+        let mut ticks = Vec::new();
+        app.step_ticks_with(8, |w| {
+            for r in w.events.this_tick::<AnimationEvent>() {
+                ticks.push(r.tick);
+                assert_eq!(r.ordinal, 0);
+                assert_eq!(
+                    r.value,
+                    AnimationEvent {
+                        entity: e,
+                        event: "hit".into()
+                    }
+                );
+            }
+            counts.push(ticks.len());
+        });
+        assert_eq!(ticks, [2, 7]);
+        assert_eq!(counts, [0, 1, 1, 1, 1, 1, 2, 2]);
     }
 
     #[test]

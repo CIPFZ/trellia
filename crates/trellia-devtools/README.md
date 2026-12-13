@@ -1,9 +1,6 @@
 # trellia-devtools
 
-开发期 egui 调试面板（F1）与调试形状 `DebugDraw`（UC-70 ～ UC-72）。发布构建可通过门面
-feature `devtools` 整体去掉。
-
-## 最小示例
+提供 F1 调试面板、帧统计和调试绘制。关闭门面 devtools 功能可移除面板。
 
 ```rust
 use trellia_core::{App, Vec2, World};
@@ -16,12 +13,9 @@ fn hitboxes(world: &mut World) {
 }
 
 let mut app = App::new();
-app.add_plugin(GfxPlugin::new(Vec2::new(1280.0, 720.0)))   // 先于 DevtoolsPlugin
+app.add_plugin(GfxPlugin::new(Vec2::new(1280.0, 720.0)))
     .add_plugin(DevtoolsPlugin::default())                 // toggle_key = F1
     .add_system(trellia_core::Stage::Update, hitboxes);
 ```
 
-## 面板内容
-
-FPS 与帧耗时（近 60 帧 `real_dt` 均值）、`fixed_tick`、本帧 tick 数、实体数、DrawList 命令数、
-时间缩放滑杆 `[0, 4]`、暂停 / 继续、单步、DebugDraw 开关、场景栈。
+[用法与边界](../../docs/crates/trellia-devtools.md) · [迁移说明](../../docs/engine-stage-1-migration.md)

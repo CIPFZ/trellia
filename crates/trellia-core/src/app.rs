@@ -1,6 +1,10 @@
 //! 应用骨架：App、Plugin、Stage 与帧流程（SPEC.md 3.4 / 4.1 / 4.2）。
 
-use crate::{FrameInput, FrameOutput, GameRng, Input, Resource, Time, Transform2D, World};
+use crate::simulation::Advance;
+use crate::{
+    FrameInput, FrameOutput, GameInputEvent, GameRng, Input, Resource, SimulationControl, Time,
+    Transform2D, World,
+};
 
 /// 系统：对 World 的一次批处理。不做参数注入，系统内部按字段分别借用
 /// `world.entities` / `world.resources` / `world.events`。对应 UC-03、UC-10。
@@ -27,6 +31,27 @@ pub enum Stage {
 
 const STAGE_COUNT: usize = 7;
 
+/// 插件独占的固定帧边界。普通系统仍在 Stage 内按注册顺序执行（UC-20、UC-42、UC-62、UC-70）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameBoundary {
+    /// 原始输入就绪，普通 First 之前。
+    PrepareInput,
+    /// 全部 PostUpdate 之后，帧末 ECS 提交之前。
+    CommitScenes,
+    /// 普通 Render 开始前清空绘制列表。
+    BeginRender,
+    /// 普通 Render 结束后追加调试图形。
+    FinishDraw,
+    /// 绘制完成后采集本帧统计。
+    CollectStats,
+    /// 启动完成后、PrepareInput 之前清理上帧未消费的音频前缀（UC-53）。
+    PrepareAudio,
+    /// CollectStats 和帧事件回收之后标记待交付的音频前缀（UC-53）。
+    SealAudio,
+}
+
+const BOUNDARY_COUNT: usize = FrameBoundary::SealAudio as usize + 1;
+
 /// 引擎子系统与游戏功能的注册单元（UC-03、UC-73）。
 pub trait Plugin: 'static {
     /// 插件名；同名插件重复添加时 panic。
@@ -52,6 +77,7 @@ const ACCUMULATOR_EPSILON: f32 = 1e-5;
 pub struct App {
     world: World,
     systems: [Vec<System>; STAGE_COUNT],
+    boundaries: [Option<System>; BOUNDARY_COUNT],
     plugins: Vec<&'static str>,
     startup_errors: Vec<String>,
     started: bool,
@@ -66,7 +92,7 @@ impl Default for App {
 }
 
 impl App {
-    /// 创建 App，并插入引擎保证存在的资源：`Time`、`Input`、`GameRng`（种子 0）、`AppExit`。
+    /// 创建 App。World 持有 `SimulationControl`，另插入 `Time`、`Input`、`GameRng`（种子 0）、`AppExit`。
     #[must_use]
     pub fn new() -> Self {
         let mut world = World::new();
@@ -77,6 +103,7 @@ impl App {
         Self {
             world,
             systems: Default::default(),
+            boundaries: [None; BOUNDARY_COUNT],
             plugins: Vec::new(),
             startup_errors: Vec::new(),
             started: false,
@@ -102,6 +129,24 @@ impl App {
     pub fn add_system(&mut self, stage: Stage, system: System) -> &mut Self {
         self.systems[stage as usize].push(system);
         self
+    }
+
+    /// 为插件安装独占的固定边界系统。未安装的边界跳过（UC-20、UC-62、UC-70）。
+    ///
+    /// # Panics
+    ///
+    /// 位置已被占用时立即报告冲突的边界名称。
+    pub fn set_boundary(&mut self, slot: FrameBoundary, system: System) -> &mut Self {
+        let entry = &mut self.boundaries[slot as usize];
+        assert!(entry.is_none(), "帧边界重复安装: {slot:?}");
+        *entry = Some(system);
+        self
+    }
+
+    fn run_boundary(&mut self, slot: FrameBoundary) {
+        if let Some(system) = self.boundaries[slot as usize] {
+            system(&mut self.world);
+        }
     }
 
     /// 插入（或替换）资源。
@@ -138,8 +183,9 @@ impl App {
     /// 后端每帧调用一次。返回本帧产出，由后端消费（SPEC.md 3.4）。
     pub fn frame(&mut self, input: FrameInput) -> &FrameOutput {
         self.startup();
+        self.run_boundary(FrameBoundary::PrepareAudio);
 
-        // Stage::First：事件翻页、写入时间与输入快照
+        // 帧准备：翻页事件，写入时间与输入，再确定本帧的固定更新预算。
         self.world.events.swap_all();
         self.world.resources.expect_mut::<Time>().real_dt = input.real_dt;
         if self
@@ -150,24 +196,41 @@ impl App {
         {
             self.world.resources.expect_mut::<AppExit>().requested = true;
         }
+        self.run_boundary(FrameBoundary::PrepareInput);
+        let ticks = self.prepare_ticks();
         self.run_stage(Stage::First);
         self.run_stage(Stage::PreUpdate);
-        self.run_fixed_update();
+        self.run_fixed_update(ticks);
+        self.world.events.publish_frame();
         self.run_stage(Stage::Update);
         self.run_stage(Stage::PostUpdate);
+        self.run_boundary(FrameBoundary::CommitScenes);
         self.world.apply_commands();
+        self.run_boundary(FrameBoundary::BeginRender);
         self.run_stage(Stage::Render);
+        self.run_boundary(FrameBoundary::FinishDraw);
+        self.run_boundary(FrameBoundary::CollectStats);
+        self.world.events.clear_batch();
+        self.run_boundary(FrameBoundary::SealAudio);
 
         self.world.resources.expect_mut::<Time>().frame += 1;
         self.output.exit_requested = self.world.resources.expect::<AppExit>().requested;
         &self.output
     }
 
-    /// 仅推进 `n` 个固定 tick，不经过真实时间累加、不处理输入、无视 `paused`（headless 测试用）。
+    /// 仅推进 `n` 个固定 tick，不经过真实时间累加、不处理输入、不消费模拟控制请求，不受暂停限制（headless 测试用）。
     pub fn step_ticks(&mut self, n: u32) {
+        self.step_ticks_with(n, |_| {});
+    }
+
+    /// 按 [`Self::step_ticks`] 纯模拟，每次 ECS 提交后、事件回收前只读观察一次（UC-11、74）。
+    /// 通过 [`crate::EventBus::this_tick`] 读取完整记录。零步仍执行首次启动，不调用观察者。
+    pub fn step_ticks_with(&mut self, n: u32, mut after_tick: impl FnMut(&World)) {
         self.startup();
         for _ in 0..n {
             self.run_tick();
+            after_tick(&self.world);
+            self.world.events.clear_batch();
         }
     }
 
@@ -185,39 +248,56 @@ impl App {
         }
     }
 
-    fn run_fixed_update(&mut self) {
+    fn prepare_ticks(&mut self) -> u32 {
+        let input = self.world.resources.expect::<Input>();
+        let focused = input.focused();
+        let lost_focus = input.events().contains(&GameInputEvent::Focused(false));
+        let advance = self
+            .world
+            .resources
+            .expect_mut::<SimulationControl>()
+            .prepare(focused, lost_focus);
         let time = self.world.resources.expect_mut::<Time>();
+        time.ticks_this_frame = 0;
+        time.dropped_simulation_dt = 0.0;
+        let dt = time.real_dt.max(0.0);
+        time.discarded_real_dt = dt;
+        match advance {
+            Advance::Freeze => return 0,
+            Advance::Step => return 1,
+            Advance::Accumulate => time.discarded_real_dt = 0.0,
+        }
+
         let fixed_dt = time.fixed_dt;
-        let ticks = if time.step_once {
-            time.step_once = false;
-            1
-        } else if time.paused {
-            0
-        } else {
-            self.accumulator += time.real_dt.max(0.0) * time.time_scale.clamp(0.0, 4.0);
-            let mut n = 0;
-            while n < MAX_TICKS_PER_FRAME && self.accumulator + ACCUMULATOR_EPSILON >= fixed_dt {
-                self.accumulator = (self.accumulator - fixed_dt).max(0.0);
-                n += 1;
-            }
-            if self.accumulator + ACCUMULATOR_EPSILON >= fixed_dt {
-                // 超出上限的部分丢弃
-                self.accumulator = 0.0;
-            }
-            n
-        };
+        self.accumulator += dt * time.time_scale.clamp(0.0, 4.0);
+        let mut n = 0;
+        while n < MAX_TICKS_PER_FRAME && self.accumulator + ACCUMULATOR_EPSILON >= fixed_dt {
+            self.accumulator = (self.accumulator - fixed_dt).max(0.0);
+            n += 1;
+        }
+        if self.accumulator + ACCUMULATOR_EPSILON >= fixed_dt {
+            time.dropped_simulation_dt = self.accumulator;
+            self.accumulator = 0.0;
+        }
+        n
+    }
+
+    fn run_fixed_update(&mut self, ticks: u32) {
         for _ in 0..ticks {
             self.run_tick();
         }
-        let alpha = (self.accumulator / fixed_dt).clamp(0.0, 1.0 - f32::EPSILON);
-        self.world.resources.expect_mut::<Time>().alpha = alpha;
+        let time = self.world.resources.expect_mut::<Time>();
+        time.ticks_this_frame = ticks;
+        time.alpha = (self.accumulator / time.fixed_dt).clamp(0.0, 1.0 - f32::EPSILON);
     }
 
     fn run_tick(&mut self) {
         for t in self.world.entities.query_mut::<&mut Transform2D>() {
             t.prev_pos = t.pos;
         }
-        self.world.resources.expect_mut::<Time>().fixed_tick += 1;
+        let time = self.world.resources.expect_mut::<Time>();
+        time.fixed_tick += 1;
+        self.world.events.begin_tick(time.fixed_tick);
         self.run_stage(Stage::FixedUpdate);
         self.world.apply_commands();
     }
@@ -237,6 +317,86 @@ mod tests {
 
     fn time(app: &App) -> Time {
         *app.world().resources.expect::<Time>()
+    }
+
+    fn control(app: &mut App) -> &mut SimulationControl {
+        app.world_mut().resources.expect_mut::<SimulationControl>()
+    }
+
+    #[test]
+    fn overloaded_frame_records_only_discarded_scaled_seconds() {
+        for (ticks, alpha, discard) in [(5.5, 0.5, 0.0), (6.5, 0.0, 1.5)] {
+            let mut app = App::new();
+            app.world_mut().resources.expect_mut::<Time>().time_scale = 2.0;
+            frame_dt(&mut app, Time::FIXED_DT * ticks / 2.0);
+            let t = time(&app);
+            assert_eq!(t.ticks_this_frame, 5);
+            assert!((t.alpha - alpha).abs() < 1e-5);
+            assert!((t.dropped_simulation_dt - discard * t.fixed_dt).abs() < 1e-6);
+            assert!(t.discarded_real_dt.abs() < 1e-6);
+            app.step_ticks(7);
+            assert_eq!(time(&app).ticks_this_frame, 5);
+            assert_eq!(time(&app).fixed_tick, 12);
+            frame_dt(&mut app, 0.0);
+            assert_eq!(time(&app).ticks_this_frame, 0);
+            assert!(time(&app).dropped_simulation_dt.abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn coalesce_requests_and_keep_zero_scale_separate_from_pause() {
+        let mut app = App::new();
+        app.world_mut().resources.expect_mut::<Time>().time_scale = 0.0;
+        control(&mut app).request_step();
+        frame_dt(&mut app, 1.0);
+        assert_eq!(time(&app).fixed_tick, 0);
+        assert!(!control(&mut app).step_pending());
+        let c = control(&mut app);
+        c.request_step();
+        c.set_debug_paused(false);
+        c.set_debug_paused(true);
+        c.request_step();
+        app.step_ticks(0);
+        assert_eq!(control(&mut app).pending_debug_pause(), Some(true));
+        assert!(control(&mut app).step_pending());
+        frame_dt(&mut app, 0.0);
+        assert_eq!(time(&app).fixed_tick, 1);
+        assert_eq!(control(&mut app).pending_debug_pause(), None);
+        assert!(!control(&mut app).step_pending());
+        frame_dt(&mut app, 1.0);
+        assert_eq!(time(&app).fixed_tick, 1);
+        assert!((time(&app).discarded_real_dt - 1.0).abs() < 1e-6);
+        control(&mut app).set_debug_paused(false);
+        control(&mut app).request_step();
+        frame_dt(&mut app, 0.0);
+        assert_eq!(time(&app).fixed_tick, 1);
+        assert!(!control(&mut app).is_paused());
+    }
+
+    #[test]
+    fn first_and_fixed_requests_only_affect_next_frame() {
+        let mut app = App::new();
+        app.add_system(Stage::First, |w| {
+            if w.resources.expect::<Time>().frame == 0 {
+                w.resources
+                    .expect_mut::<SimulationControl>()
+                    .set_debug_paused(true);
+            }
+        })
+        .add_system(Stage::FixedUpdate, |w| {
+            if w.resources.expect::<Time>().fixed_tick == 1 {
+                w.resources.expect_mut::<SimulationControl>().request_step();
+            }
+        });
+        frame_dt(&mut app, Time::FIXED_DT * 3.0);
+        assert_eq!(time(&app).fixed_tick, 3);
+        assert!(!control(&mut app).is_paused());
+        assert!(control(&mut app).step_pending());
+        frame_dt(&mut app, 0.0);
+        assert_eq!(time(&app).fixed_tick, 4);
+        assert!(control(&mut app).is_paused());
+        frame_dt(&mut app, Time::FIXED_DT);
+        assert_eq!(time(&app).fixed_tick, 4);
     }
 
     #[test]
@@ -280,7 +440,10 @@ mod tests {
     #[test]
     fn paused_skips_fixed_update() {
         let mut app = App::new();
-        app.world_mut().resources.expect_mut::<Time>().paused = true;
+        app.world_mut()
+            .resources
+            .expect_mut::<SimulationControl>()
+            .set_debug_paused(true);
         for _ in 0..3 {
             frame_dt(&mut app, 1.0 / 60.0);
         }
@@ -293,13 +456,20 @@ mod tests {
     fn step_once_runs_exactly_one_tick() {
         let mut app = App::new();
         {
-            let t = app.world_mut().resources.expect_mut::<Time>();
-            t.paused = true;
-            t.step_once = true;
+            let c = app.world_mut().resources.expect_mut::<SimulationControl>();
+            c.set_debug_paused(true);
+            c.request_step();
+            assert!(!c.is_paused());
+            assert!(c.step_pending());
         }
         frame_dt(&mut app, 1.0 / 60.0);
         assert_eq!(time(&app).fixed_tick, 1);
-        assert!(!time(&app).step_once);
+        assert!(
+            !app.world()
+                .resources
+                .expect::<SimulationControl>()
+                .step_pending()
+        );
         frame_dt(&mut app, 1.0 / 60.0);
         assert_eq!(time(&app).fixed_tick, 1);
     }
@@ -418,7 +588,11 @@ mod tests {
             window_size_px: (1280, 720),
             mouse_pos_px: Some((10.0, 20.0)),
             events: vec![
-                InputEvent::MousePressed(MouseButton::Left),
+                InputEvent::PointerButton {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    pos_px: Some(Vec2::new(10.0, 20.0)),
+                },
                 InputEvent::KeyPressed(Key::Space),
             ],
         });
@@ -441,7 +615,11 @@ mod tests {
         }
         app.frame(FrameInput {
             real_dt: 1.0 / 60.0,
-            events: vec![InputEvent::MouseReleased(MouseButton::Left)],
+            events: vec![InputEvent::PointerButton {
+                button: MouseButton::Left,
+                pressed: false,
+                pos_px: None,
+            }],
             ..FrameInput::default()
         });
         let input = app.world().resources.expect::<Input>();

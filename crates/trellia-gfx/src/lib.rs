@@ -25,16 +25,16 @@ pub use viewport::Viewport;
 
 use glam::Vec2;
 use trellia_assets::Assets;
-use trellia_core::{App, Plugin, Stage};
+use trellia_core::{App, FrameBoundary, Plugin, Stage};
 
 /// 绘制插件。对应 UC-20、UC-21、UC-22、UC-23、UC-26。
 ///
 /// `build`：插入 `Viewport`、`DrawList`、`Assets<Atlas>`、`Assets<AnimationClip>`；注册
-/// `Events<AnimationEvent>`；添加系统：
+/// `AnimationEvent` 固定更新通道（ADR-016）；添加系统：
 ///
-/// - `Stage::First`：更新视口并把鼠标位置换算为逻辑坐标；
+/// - `FrameBoundary::PrepareInput`：更新视口并把鼠标位置换算为逻辑坐标；
 /// - `Stage::FixedUpdate`：动画推进（应先于游戏系统添加本插件，使同 tick 的游戏系统读到事件）；
-/// - `Stage::Render`：清空 `DrawList`（应先于其他 Render 系统），然后提交精灵。
+/// - `FrameBoundary::BeginRender` 清空 `DrawList`，随后在普通 `Stage::Render` 提交精灵。
 ///
 /// 排序由 `DrawList::sorted` 在后端读取时完成。
 #[derive(Clone, Copy, Debug)]
@@ -61,10 +61,10 @@ impl Plugin for GfxPlugin {
             .insert_resource(DrawList::default())
             .insert_resource(Assets::<Atlas>::default())
             .insert_resource(Assets::<AnimationClip>::default());
-        app.world_mut().events.register::<AnimationEvent>();
-        app.add_system(Stage::First, viewport::viewport_system)
+        app.world_mut().events.register_tick::<AnimationEvent>();
+        app.set_boundary(FrameBoundary::PrepareInput, viewport::viewport_system)
             .add_system(Stage::FixedUpdate, anim::animation_system)
-            .add_system(Stage::Render, draw::clear_draw_list)
+            .set_boundary(FrameBoundary::BeginRender, draw::clear_draw_list)
             .add_system(Stage::Render, sprite::sprite_render_system);
     }
 }

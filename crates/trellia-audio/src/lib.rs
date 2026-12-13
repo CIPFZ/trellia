@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use trellia_assets::{AssetError, AssetServer, Assets, AudioBytes, Handle};
-use trellia_core::{App, Plugin, Stage, World};
+use trellia_core::{App, FrameBoundary, Plugin, World};
 
 /// 音频片段：未解码的音频字节（re-export 自 `trellia-assets`）。对应 UC-50、UC-51。
 pub type AudioClip = AudioBytes;
@@ -65,7 +65,7 @@ pub enum AudioRequest {
 #[derive(Clone, Debug, Default)]
 pub struct AudioQueue {
     requests: Vec<AudioRequest>,
-    /// 上一帧 Render 结束时的请求数：后端本应在帧后取走它们。
+    /// SealAudio 标记的未取走前缀。帧间新增请求在该前缀之后。
     pending_at_frame_end: usize,
     warned_undrained: bool,
 }
@@ -105,6 +105,7 @@ impl AudioQueue {
 
     /// 取走全部请求（后端调用）。
     pub fn drain(&mut self) -> std::vec::Drain<'_, AudioRequest> {
+        self.pending_at_frame_end = 0;
         self.requests.drain(..)
     }
 
@@ -121,8 +122,8 @@ pub trait AudioBackend {
     fn handle(&mut self, req: AudioRequest, clips: &Assets<AudioClip>);
 }
 
-/// 音频插件：插入 `AudioQueue` 与（若不存在）`Assets<AudioClip>`，并在 `Stage::First`
-/// 清空上一帧未被后端取走的请求（首次发生时 `log::warn!`，ADR-006）。对应 UC-50 ～ UC-53。
+/// 音频插件。安装队列、补齐音频资产库，并占用 PrepareAudio 和 SealAudio（UC-50 ～ UC-53）。
+/// 仅清理上帧末已标记且未取走的前缀，首次发生时警告一次（ADR-017）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AudioPlugin;
 
@@ -136,8 +137,8 @@ impl Plugin for AudioPlugin {
         if !app.world().resources.contains::<Assets<AudioClip>>() {
             app.insert_resource(Assets::<AudioClip>::default());
         }
-        app.add_system(Stage::First, clear_undrained)
-            .add_system(Stage::Render, mark_frame_end);
+        app.set_boundary(FrameBoundary::PrepareAudio, clear_undrained)
+            .set_boundary(FrameBoundary::SealAudio, mark_frame_end);
     }
 }
 
@@ -150,8 +151,7 @@ fn mark_frame_end(world: &mut World) {
 /// 后端尚未有机会处理的请求保留。
 fn clear_undrained(world: &mut World) {
     let queue = world.resources.expect_mut::<AudioQueue>();
-    let stale = queue.pending_at_frame_end.min(queue.requests.len());
-    queue.pending_at_frame_end = 0;
+    let stale = std::mem::take(&mut queue.pending_at_frame_end);
     if stale == 0 {
         return;
     }
@@ -197,7 +197,7 @@ pub fn load_audio_into(world: &mut World, rel: &str) -> Result<Handle<AudioClip>
 mod tests {
     use super::*;
     use trellia_assets::AudioKind;
-    use trellia_core::FrameInput;
+    use trellia_core::{FrameInput, Stage};
 
     fn clip() -> (Assets<AudioClip>, Handle<AudioClip>) {
         let mut clips = Assets::default();

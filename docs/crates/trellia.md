@@ -1,30 +1,17 @@
-# trellia（门面）使用说明
+# trellia 使用指南
 
-## 依赖方式
+[最小示例](../../crates/trellia/README.md) · [全部模块](../../README.md#模块)
 
-游戏应用（如 `pvz-app`）依赖 `trellia`；游戏模拟层（如 `pvz-core`）只依赖 `trellia-core`（R4）。
+默认启用 `egui` 与 `devtools`。关掉默认功能后仍可使用 headless，scene 和 headless 仍有 egui 类型。纯规则 crate 直接依赖 trellia-core。
 
-```toml
-[dependencies]
-trellia = { version = "0.1", default-features = false, features = ["egui"] }  # 发布：去掉 devtools
+先准备资产和 gfx，再装载业务与场景。帧边界由插件独占，普通同阶段系统按注册顺序执行。面板可选。使用 `trellia::gfx` 导入只读定义，使用 `trellia::egui_backend` 导入预检和重绘策略。
+
+窗口走 `run_egui`，启动失败应上报错误。无窗口跑同一模拟用 `run_headless`。
+
+```rust
+use trellia::prelude::*;
+
+let mut runner = trellia::run_headless(App::new());
+runner.frames(3);
+assert_eq!(runner.app().world().resources.expect::<Time>().fixed_tick, 3);
 ```
-
-## 推荐的插件顺序
-
-1. `AssetsPlugin`（资产根目录、`Assets<Image>` / `Assets<AudioBytes>`）
-2. `GfxPlugin`（视口、DrawList；FixedUpdate 首位推进动画；Render 首位清空命令）
-3. `AudioPlugin`
-4. 游戏资产 / 规则插件（在 `build` 中同步加载，失败 `record_startup_error`）
-5. `ScenePlugin::new(初始场景)`
-6. `DevtoolsPlugin`（可选）
-
-## 两个入口
-
-- `run_egui(app, RunConfig)`：窗口运行，返回 `anyhow::Result`。
-- `run_headless(app) -> HeadlessRunner`：无窗口，测试用（`frame` / `click` / `press_key` /
-  `last_draw_list` / `take_audio_log` / `snapshot`）。
-
-## prelude
-
-`trellia::prelude::*` 汇集 App / Plugin / Stage / World / Time / Timer / GameRng / Input、
-资产、绘制、动画、音频、场景、headless 与（feature 开启时）调试类型；`trellia::egui` 为 egui 核心 crate。

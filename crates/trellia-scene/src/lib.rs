@@ -1,20 +1,23 @@
 //! # trellia-scene
 //!
 //! 职责：场景栈（`SceneStack`）、场景生命周期（`Scene`）、覆盖层语义与帧末统一切换
-//! （`SceneCommands`），以及供后端调用的 egui UI 回调表（`UiHooks`，ADR-006）。
+//! （`SceneCommands`），以及 egui UI 回调表（`UiHooks`，ADR-006）和双后端输入分流（`EguiInput`，ADR-012）。
 //!
-//! 对应用例：UC-60、UC-61、UC-62。
+//! 对应用例：UC-40～42、UC-60、UC-61、UC-62。
 //!
 //! 不负责：场景图父子变换层级、场景序列化、过场动画。
 
 #![forbid(unsafe_code)]
+
+mod input_map;
+pub use input_map::EguiInput;
 
 use std::cell::RefCell;
 
 /// egui 核心 crate 重新导出，`Scene::ui` 的实现者无需单独依赖 egui。
 pub use egui;
 
-use trellia_core::{App, AppExit, Plugin, Stage, World};
+use trellia_core::{App, AppExit, FrameBoundary, Plugin, SimulationControl, Stage, World};
 
 /// 一个场景（菜单、战斗、暂停覆盖层……）。对应 UC-60、UC-61。
 ///
@@ -42,6 +45,10 @@ pub trait Scene: Send + Sync + 'static {
     fn blocks_update_below(&self) -> bool {
         true
     }
+    /// 冻结整个模拟，独立于向下派发与可见性。在场景提交后汇总（UC-11、UC-61）。
+    fn freezes_simulation(&self) -> bool {
+        false
+    }
     /// true：下方场景不执行 `draw` / `ui`。
     fn blocks_draw_below(&self) -> bool {
         false
@@ -60,12 +67,25 @@ pub enum SceneCommand {
     Clear,
 }
 
-/// 资源：任意系统可发出场景命令，`PostUpdate` 中由 `ScenePlugin` 按入队顺序执行。
+/// 资源：任意系统可发出场景命令，所有 `PostUpdate` 之后由 `ScenePlugin` 按入队顺序执行。
 /// 对应 UC-62。
 #[derive(Default)]
 pub struct SceneCommands(Vec<SceneCommand>);
 
 impl SceneCommands {
+    /// 已启动的场景栈是否仍有下一批命令。单独创建的队列没有提交者（UC-20、UC-62）。
+    #[must_use]
+    pub fn pending_in(world: &World) -> bool {
+        world
+            .resources
+            .get::<Self>()
+            .is_some_and(|q| !q.0.is_empty())
+            && world
+                .resources
+                .get::<SceneStack>()
+                .is_some_and(|s| s.depth() != 0)
+    }
+
     /// 压入场景。
     pub fn push(&mut self, s: impl Scene) {
         self.0.push(SceneCommand::Push(Box::new(s)));
@@ -110,7 +130,12 @@ impl SceneStack {
     /// 自底向上的场景名。
     #[must_use]
     pub fn names(&self) -> Vec<&'static str> {
-        self.scenes.iter().map(|s| s.name()).collect()
+        self.iter_names().collect()
+    }
+
+    /// 按栈底到栈顶依次读取名称，供帧统计复用缓冲区（UC-70）。
+    pub fn iter_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.scenes.iter().map(|s| s.name())
     }
 
     /// 绘制起点：最上方一个 `blocks_draw_below` 场景的下标（含），否则 0。
@@ -160,8 +185,8 @@ pub fn add_ui_hook(app: &mut App, hook: UiHook) {
 /// 场景插件：插入 `SceneStack` / `SceneCommands`，注册场景驱动系统与 UI 回调。
 /// 对应 UC-60、UC-61、UC-62。
 ///
-/// 初始场景在 `Stage::Startup` 入栈；切换命令在本插件注册的 `PostUpdate` 系统中执行，
-/// 之后注册的 `PostUpdate` 系统发出的命令顺延到下一帧（ADR-006）。
+/// 初始场景在 `Stage::Startup` 入栈；所有普通 `PostUpdate` 后在 `CommitScenes` 提交一批。
+/// 生命周期回调发出的切换等下一批，UI 请求等下一帧（ADR-014）。
 pub struct ScenePlugin {
     initial: RefCell<Option<Box<dyn Scene>>>,
 }
@@ -188,10 +213,10 @@ impl Plugin for ScenePlugin {
         }
         app.insert_resource(SceneStack::default())
             .insert_resource(commands)
-            .add_system(Stage::Startup, apply_scene_commands)
+            .add_system(Stage::Startup, commit_scenes)
             .add_system(Stage::FixedUpdate, scenes_fixed_update)
             .add_system(Stage::Update, scenes_update)
-            .add_system(Stage::PostUpdate, apply_scene_commands)
+            .set_boundary(FrameBoundary::CommitScenes, commit_scenes)
             .add_system(Stage::Render, scenes_draw);
         add_ui_hook(app, scenes_ui);
     }
@@ -246,13 +271,25 @@ fn scenes_ui(world: &mut World, ctx: &egui::Context) {
     });
 }
 
+fn commit_scenes(world: &mut World) {
+    apply_scene_commands(world);
+    // 即使本批没有切换，现有场景也可能在 Update 中改变策略。只读一次最终栈。
+    let stack = world.resources.expect::<SceneStack>();
+    let freezes = stack.scenes.iter().any(|s| s.freezes_simulation());
+    let blocks_step = stack.scenes.iter().skip(1).any(|s| s.blocks_update_below());
+    world
+        .resources
+        .expect_mut::<SimulationControl>()
+        .set_scene_policy(freezes, blocks_step);
+}
+
 fn apply_scene_commands(world: &mut World) {
     let cmds = std::mem::take(&mut world.resources.expect_mut::<SceneCommands>().0);
     if cmds.is_empty() {
         return;
     }
     with_stack(world, |stack, world| {
-        // 执行期间新发出的命令留在资源中，下一帧处理
+        // 执行期间新发出的命令留在资源中，下一批处理
         for cmd in cmds {
             match cmd {
                 SceneCommand::Push(mut scene) => {

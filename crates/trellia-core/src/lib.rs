@@ -1,7 +1,7 @@
 //! # trellia-core
 //!
 //! 职责：应用骨架（`App` / `Plugin` / `Stage`）、ECS 封装（`World`，基于 hecs）、
-//! 时间（`Time`）、事件（`Events<T>`）、资源（`Resources`）、计时器（`Timer`）、
+//! 时间（`Time`）、事件（`Events<T>` / `TickRecord<T>`）、资源（`Resources`）、计时器（`Timer`）、
 //! 补间（`TweenF32` / `TweenVec2`）、种子化随机数（`GameRng`）与输入状态（`Input`）。
 //! 它是唯一允许被游戏模拟层依赖的 crate（SPEC.md 3.2 R1 / R4）。
 //!
@@ -31,15 +31,17 @@ mod events;
 mod input;
 mod resources;
 mod rng;
+mod simulation;
 mod time;
 mod tween;
 mod world;
 
-pub use app::{App, AppExit, Plugin, Stage, System};
-pub use events::{Event, EventBus, Events};
-pub use input::{FrameInput, FrameOutput, Input, InputEvent, Key, MouseButton};
+pub use app::{App, AppExit, FrameBoundary, Plugin, Stage, System};
+pub use events::{Event, EventBus, Events, TickRecord};
+pub use input::{FrameInput, FrameOutput, GameInputEvent, Input, InputEvent, Key, MouseButton};
 pub use resources::{Resource, Resources};
 pub use rng::GameRng;
+pub use simulation::{PauseReasons, SimulationControl};
 pub use time::{Time, Timer};
 pub use tween::{Easing, TweenF32, TweenVec2};
 pub use world::{CommandBuffer, Component, Transform2D, World};

@@ -1,26 +1,19 @@
-# trellia-audio 使用说明
+# trellia-audio 使用指南
 
-## 发请求
+[最小示例](../../crates/trellia-audio/README.md) · [全部模块](../../README.md#模块)
+
+用 `load_audio_into` 加载 Ogg 或 WAV。`play_music` 控制循环，`crossfade_music` 以 tick 指定过渡时长。设备不可用可降级静默。相同音效请求可重复，后端并发声道有上限。
+
+FixedUpdate 记录战斗事实。场景提交后在 Render 按对局标识筛选并生成音效，保留同局最后一次命中。避免在纯模拟期间累积播放请求。
+
+SealAudio 封存前缀，下一帧 PrepareAudio 仅丢弃尚未取走的旧前缀。后端首遍 UI 后取一次。多遍重排新增的请求下帧交付，应用仍须防止重复发起操作。
 
 ```rust
-use trellia_audio::AudioQueue;
-fn on_shoot(world: &mut trellia_core::World, blip: trellia_assets::Handle<trellia_audio::AudioClip>) {
-    world.resources.expect_mut::<AudioQueue>().play_sfx(blip);
-}
+use trellia_audio::{AudioBus, AudioQueue};
+
+let mut audio = AudioQueue::default();
+audio.set_bus_volume(AudioBus::Music, 0.5);
+audio.stop_music();
+assert_eq!(audio.drain().count(), 2);
+assert!(audio.peek().is_empty());
 ```
-
-`AudioRequest`：`PlaySfx { clip, volume }`、`PlayMusic { clip, looped }`、`StopMusic`、
-`SetBusVolume { bus, volume }`。
-
-## 测试
-
-headless：`runner.take_audio_log()` 返回自上次调用以来的全部请求，可断言音效被请求的次数。
-
-## 后端
-
-egui 后端的 `RodioBackend`：音效每次一个 `Player`（同 clip ≤ 8 路），音乐单一常驻 `Player`；
-实际音效音量 = 请求音量 × 音效总线音量。设备不可用时记录 `error` 并静默运行。
-
-## 素材
-
-`assets/demo/blip.ogg`、`hit.ogg`、`loop.ogg` 由 `scripts/gen_demo_audio.py` 合成（CC0）。

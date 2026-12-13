@@ -1,9 +1,9 @@
 //! # trellia-headless
 //!
-//! 职责：无窗口后端 `HeadlessRunner`：以固定 `real_dt` 驱动 `App`、注入输入、
+//! 职责：无窗口后端 `HeadlessRunner`：按默认或传入的 dt 驱动 `App`、直达注入或回放 egui 输入、
 //! 记录排序后的 `DrawList` 与音频请求、生成可逐字节比较的 World 快照。
 //!
-//! 对应用例：UC-13、UC-53、UC-73、UC-74。
+//! 对应用例：UC-13、UC-40～42、UC-53、UC-73、UC-74。
 //!
 //! 不负责：实际渲染与音频播放、输入录制与回放 UI。
 //!
@@ -24,7 +24,7 @@ use std::any::TypeId;
 
 use trellia_audio::{AudioQueue, AudioRequest};
 use trellia_core::{
-    App, Component, Entity, FrameInput, FrameOutput, InputEvent, Key, MouseButton, Time,
+    App, Component, Entity, FrameInput, FrameOutput, Input, InputEvent, Key, MouseButton, Time,
     Transform2D, Vec2, World,
 };
 use trellia_gfx::{DrawCmd, DrawList, Viewport};
@@ -66,11 +66,13 @@ fn write_component<T: Component + Snapshot>(world: &World, out: &mut Vec<u8>) {
     }
 }
 
-/// 无窗口后端：以固定 `real_dt = 1/60` 驱动 App，供单元 / 集成测试使用。
+/// 无窗口后端：默认以 `real_dt = 1/60` 驱动 App，供单元 / 集成测试使用。
 /// 对应 UC-13、UC-73、UC-74。
 pub struct HeadlessRunner {
     app: App,
     egui_ctx: egui::Context,
+    ui_time: f64,
+    native_ppp: f32,
     window_size_px: (u32, u32),
     mouse_pos_px: Option<(f32, f32)>,
     snapshot_writers: Vec<(TypeId, SnapshotWriter)>,
@@ -106,6 +108,8 @@ impl HeadlessRunner {
         let mut runner = Self {
             app,
             egui_ctx: egui::Context::default(),
+            ui_time: 0.0,
+            native_ppp: 1.0,
             window_size_px,
             mouse_pos_px: None,
             snapshot_writers: Vec::new(),
@@ -154,8 +158,16 @@ impl HeadlessRunner {
             .map_or(logical_pos, |v| v.logical_to_px(logical_pos));
         self.mouse_pos_px = Some((px.x, px.y));
         self.frame_events(vec![
-            InputEvent::MousePressed(MouseButton::Left),
-            InputEvent::MouseReleased(MouseButton::Left),
+            InputEvent::PointerButton {
+                button: MouseButton::Left,
+                pressed: true,
+                pos_px: Some(px),
+            },
+            InputEvent::PointerButton {
+                button: MouseButton::Left,
+                pressed: false,
+                pos_px: Some(px),
+            },
         ]);
     }
 
@@ -174,37 +186,76 @@ impl HeadlessRunner {
         }
     }
 
-    /// 以自定义输入推进一帧。
-    ///
-    /// 帧后依次：记录排序后的 `DrawList`；以 `egui::Context::run_ui` 驱动 UI 回调（不渲染）；
-    /// 把 `AudioQueue` 全部取入音频日志。
+    /// 直接注入引擎输入，按当帧尺寸和 dt 驱动 UI，不向控件发送原始操作。对应 UC-73、UC-74。
     pub fn frame_with(&mut self, input: FrameInput) -> &FrameOutput {
+        // 即使本帧又恢复了焦点，旧的 UI 操作也已经取消。普通直达操作仍只给游戏。
+        if input
+            .events
+            .iter()
+            .any(|event| matches!(event, InputEvent::Focused(false) | InputEvent::PointerGone))
+            && let Some(plugin) = self.egui_ctx.plugin_opt::<trellia_scene::EguiInput>()
+        {
+            plugin.lock().cancel_pointer(&self.egui_ctx);
+        }
+        let dt = input.real_dt;
+        self.advance(input);
+        self.run_ui(egui::RawInput::default(), dt, false)
+    }
+
+    /// 在同一个 egui 上下文中回放原始事件、映射游戏输入和绘制 UI。对应 UC-40～42、UC-74。
+    ///
+    /// 位置与 screen_rect 使用 egui 点，缩放来自 native_pixels_per_point。
+    /// 与直达输入交替时，以游戏最近收到的焦点为准，显式焦点事件保持原顺序。
+    /// 虚拟时间按 dt 累加，忽略 raw.time。首次或布局变化时先送一帧无按下的输入建立命中区域。
+    pub fn frame_ui(&mut self, raw: egui::RawInput, dt: f32) -> &FrameOutput {
+        self.egui_ctx
+            .plugin_or_default::<trellia_scene::EguiInput>()
+            .lock()
+            .sync_focus(self.app.world().resources.expect::<Input>());
+        self.run_ui(raw, dt, true)
+    }
+
+    fn advance(&mut self, input: FrameInput) {
+        self.window_size_px = input.window_size_px;
+        self.mouse_pos_px = input.mouse_pos_px;
         self.output = self.app.frame(input).clone();
-        let world = self.app.world_mut();
         self.last_draw_list.clear();
-        if let Some(list) = world.resources.get_mut::<DrawList>() {
+        if let Some(list) = self.app.world_mut().resources.get_mut::<DrawList>() {
             self.last_draw_list.extend_from_slice(list.sorted());
         }
+    }
 
-        let (w, h) = self.window_size_px;
-        let frame = world.resources.expect::<Time>().frame;
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
+    fn run_ui(&mut self, mut raw: egui::RawInput, dt: f32, replay: bool) -> &FrameOutput {
+        self.ui_time += f64::from(dt.max(0.0));
+        raw.time = Some(self.ui_time);
+        let ctx = self.egui_ctx.clone();
+        let native = raw
+            .viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point
+            .get_or_insert(self.native_ppp);
+        self.native_ppp = *native;
+        if raw.screen_rect.is_none() {
+            let (w, h) = self.window_size_px;
+            raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(w as f32, h as f32),
-            )),
-            // 以帧号推导时间，避免 egui 读取系统时钟
-            time: Some(frame as f64 * f64::from(Time::FIXED_DT)),
-            ..egui::RawInput::default()
-        };
-        let mut out = self.egui_ctx.run_ui(raw, |ui| {
-            trellia_scene::run_ui_hooks(world, ui.ctx());
+                egui::vec2(w as f32, h as f32) / (self.native_ppp * ctx.zoom_factor()),
+            ));
+        }
+        let mut out = ctx.run_ui(raw, |ui| {
+            let first = ui.ctx().current_pass_index() == 0;
+            if replay && first {
+                let input = trellia_scene::EguiInput::collect(ui.ctx(), dt);
+                self.advance(input);
+            }
+            trellia_scene::run_ui_hooks(self.app.world_mut(), ui.ctx());
+            // 与窗口一致。重排遍新增的请求留给下个外帧的首遍 UI。
+            if first && let Some(queue) = self.app.world_mut().resources.get_mut::<AudioQueue>() {
+                self.audio_log.extend(queue.drain());
+            }
         });
         out.textures_delta.clear();
-
-        if let Some(queue) = world.resources.get_mut::<AudioQueue>() {
-            self.audio_log.extend(queue.drain());
-        }
         &self.output
     }
 

@@ -65,17 +65,16 @@ impl Scene for BattleScene {
     fn update(&mut self, world: &mut World) {
         let input = world.resources.expect::<Input>();
         let pause = input.key_just_pressed(Key::Escape);
-        let cell = input
-            .mouse_just_pressed(MouseButton::Left)
-            .then_some(input.mouse_pos)
-            .flatten()
-            .and_then(rules::cell_at);
-        if let Some(cell) = cell {
+        let cells: Vec<_> = input
+            .presses(MouseButton::Left)
+            .filter_map(rules::cell_at)
+            .collect();
+        if !cells.is_empty() {
             world
                 .resources
                 .expect_mut::<PendingPlacements>()
                 .0
-                .push(cell);
+                .extend(cells);
         }
         if pause {
             world
@@ -90,7 +89,7 @@ impl Scene for BattleScene {
     }
 }
 
-/// 暂停覆盖层：模拟停止（`Time.paused`），下方画面冻结但可见；Esc / 空格继续（UC-11、UC-41、UC-61）。
+/// 暂停覆盖层：冻结全局模拟，下方画面冻结但可见；Esc / 空格继续（UC-11、UC-41、UC-61）。
 pub struct PauseScene;
 
 impl Scene for PauseScene {
@@ -98,12 +97,8 @@ impl Scene for PauseScene {
         "Paused"
     }
 
-    fn on_enter(&mut self, world: &mut World) {
-        world.resources.expect_mut::<Time>().paused = true;
-    }
-
-    fn on_exit(&mut self, world: &mut World) {
-        world.resources.expect_mut::<Time>().paused = false;
+    fn freezes_simulation(&self) -> bool {
+        true
     }
 
     fn update(&mut self, world: &mut World) {

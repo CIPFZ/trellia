@@ -18,12 +18,12 @@ pub use scenes::{BattleScene, OutcomeScene, PauseScene};
 
 use trellia::prelude::*;
 
-use rules::{LaneAssets, LaneState, Projectile, Turret, Walker};
+use rules::{LaneAssets, LaneFact, LaneFactKind, LaneState, Projectile, Turret, Walker};
 
 /// 默认随机种子（与确定性测试一致）。
 pub const DEFAULT_SEED: u64 = 42;
 
-/// 示例插件：加载全部资产（失败记为启动错误，UC-32）。对应 UC-30、UC-31、UC-32。
+/// 示例插件。加载资产并注册战斗事实，在场景提交后仅交付当前对局的音效（UC-30、31、32、50、53）。
 pub struct LanePlugin;
 
 impl Plugin for LanePlugin {
@@ -38,7 +38,9 @@ impl Plugin for LanePlugin {
             }
             Err(e) => app.record_startup_error(e),
         }
-        app.add_system(Stage::Render, title_system);
+        app.world_mut().events.register_tick::<LaneFact>();
+        app.add_system(Stage::Render, combat_audio)
+            .add_system(Stage::Render, title_system);
     }
 }
 
@@ -52,6 +54,31 @@ fn load(world: &mut World) -> Result<LaneAssets, AssetError> {
         hit: load_audio_into(world, "demo/hit.ogg")?,
         music: load_audio_into(world, "demo/loop.ogg")?,
     })
+}
+
+// 场景已提交。只看仍属本局的事实，不要求命中时的行者和弹丸仍存活。
+fn combat_audio(world: &mut World) {
+    let facts = world.events.frame_batch::<LaneFact>();
+    if facts.is_empty() {
+        return;
+    }
+    let Some((active, _)) = rules::lane(world) else {
+        return;
+    };
+    let Some(assets) = world.resources.get::<LaneAssets>().copied() else {
+        return;
+    };
+    let Some(queue) = world.resources.get_mut::<AudioQueue>() else {
+        return;
+    };
+    for record in facts {
+        if record.value.battle == active {
+            queue.play_sfx(match record.value.kind {
+                LaneFactKind::Shot { .. } => assets.blip,
+                LaneFactKind::Hit { .. } => assets.hit,
+            });
+        }
+    }
 }
 
 fn title_system(world: &mut World) {

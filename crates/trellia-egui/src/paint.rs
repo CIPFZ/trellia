@@ -1,8 +1,9 @@
 //! `DrawList` → egui Painter（SPEC.md 11.2，ADR-005）。
 
+use crate::{TextureIssue, TextureLimits, TextureStage};
 use std::collections::HashMap;
 
-use egui::{Color32, Mesh, Painter, Pos2, Stroke, StrokeKind, TextureHandle, TextureId};
+use egui::{Color32, Mesh, Painter, Pos2, Stroke, StrokeKind, TextureHandle};
 use trellia_assets::{Assets, Handle, Image};
 use trellia_gfx::{Color, DrawCmd, DrawKind, Rect, TextAlign, Viewport};
 
@@ -34,38 +35,91 @@ impl Mapper {
     }
 }
 
-/// 首次遇到的 `Handle<Image>` 上传为 egui 纹理（`NEAREST`，像素风清晰）。
-pub(crate) fn upload_textures(
-    ctx: &egui::Context,
-    cmds: &[DrawCmd],
-    images: Option<&Assets<Image>>,
-    textures: &mut HashMap<Handle<Image>, TextureHandle>,
-) {
-    let Some(images) = images else {
-        return;
-    };
-    for cmd in cmds {
-        if let DrawKind::Sprite { image, .. } = &cmd.kind
-            && !textures.contains_key(image)
-            && let Some(img) = images.get(*image)
-        {
-            let color = egui::ColorImage::from_rgba_unmultiplied(
-                [img.width as usize, img.height as usize],
-                &img.rgba,
-            );
-            let tex = ctx.load_texture(format!("{image:?}"), color, egui::TextureOptions::NEAREST);
-            textures.insert(*image, tex);
+type Key = Handle<Image>;
+
+pub(crate) struct Requested {
+    pub texture: TextureHandle,
+    // 后端独占此句柄，尺寸只随整张纹理的重新请求而更新。
+    size: [usize; 2],
+    checked_pass: u64,
+}
+
+/// 句柄仅代表 egui 接受了请求。只有通过本遍检查的条目才能绘制。
+#[derive(Default)]
+pub(crate) struct TextureCache {
+    pub requested: HashMap<Key, Requested>,
+    pass: u64,
+}
+
+impl TextureCache {
+    fn binding(&self, key: Key) -> Option<&Requested> {
+        self.requested
+            .get(&key)
+            .filter(|tex| tex.checked_pass == self.pass)
+    }
+
+    pub fn prepare(
+        &mut self,
+        ctx: &egui::Context,
+        cmds: &[DrawCmd],
+        images: Option<&Assets<Image>>,
+        limits: TextureLimits,
+    ) -> HashMap<Key, TextureIssue> {
+        use std::collections::hash_map::Entry;
+        self.pass = self.pass.wrapping_add(1);
+        if self.pass == 0 {
+            self.requested.clear();
         }
+        let mut issues = HashMap::new();
+        let mut previous = None;
+        for cmd in cmds {
+            let DrawKind::Sprite { image: key, .. } = cmd.kind else {
+                continue;
+            };
+            if previous == Some(key) {
+                continue;
+            }
+            previous = Some(key);
+            let entry = self.requested.entry(key);
+            if matches!(&entry, Entry::Occupied(e) if e.get().checked_pass == self.pass)
+                || issues.contains_key(&key)
+            {
+                continue;
+            }
+            let img = match limits.check(images, key) {
+                Ok(img) => img,
+                Err(mut issue) => {
+                    issue.stage = TextureStage::Submission;
+                    issues.insert(key, issue);
+                    continue;
+                }
+            };
+            let size = [img.width as usize, img.height as usize];
+            if let Entry::Occupied(mut current) = entry {
+                if current.get().size == size {
+                    current.get_mut().checked_pass = self.pass;
+                    continue;
+                }
+                current.remove();
+            }
+            let color = egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba);
+            let texture =
+                ctx.load_texture(format!("{key:?}"), color, egui::TextureOptions::NEAREST);
+            self.requested.insert(
+                key,
+                Requested {
+                    texture,
+                    size,
+                    checked_pass: self.pass,
+                },
+            );
+        }
+        issues
     }
 }
 
 /// 按排序后的顺序绘制全部命令。连续的同纹理精灵合并为一个 Mesh。
-pub(crate) fn paint(
-    painter: &Painter,
-    cmds: &[DrawCmd],
-    map: Mapper,
-    textures: &HashMap<Handle<Image>, TextureHandle>,
-) {
+pub(crate) fn paint(painter: &Painter, cmds: &[DrawCmd], map: Mapper, textures: &TextureCache) {
     let mut batch: Option<Mesh> = None;
     let flush = |batch: &mut Option<Mesh>| {
         if let Some(mesh) = batch.take() {
@@ -81,15 +135,21 @@ pub(crate) fn paint(
                 tint,
                 flip_x,
             } => {
-                let Some(tex) = textures.get(image) else {
+                let Some(binding) = textures.binding(*image) else {
+                    flush(&mut batch);
+                    let r = map.rect(*dst);
+                    painter.rect_filled(r, 0.0, Color32::from_rgb(224, 32, 160));
+                    let stroke = Stroke::new(1.5, Color32::BLACK);
+                    painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+                    painter.line_segment([r.left_bottom(), r.right_top()], stroke);
                     continue;
                 };
-                let id: TextureId = tex.id();
+                let id = binding.texture.id();
                 if batch.as_ref().is_some_and(|m| m.texture_id != id) {
                     flush(&mut batch);
                 }
                 let mesh = batch.get_or_insert_with(|| Mesh::with_texture(id));
-                let [w, h] = tex.size();
+                let [w, h] = binding.size;
                 let (w, h) = (w as f32, h as f32);
                 let (mut u0, mut u1) = (src_px.min.x / w, src_px.max.x / w);
                 if *flip_x {

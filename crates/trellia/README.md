@@ -1,14 +1,6 @@
 # trellia
 
-门面 crate：重新导出全部框架 crate（`core` / `assets` / `gfx` / `audio` / `scene` / `headless`，
-以及 feature 控制的 `devtools` / `egui_backend`），提供 `prelude` 与统一后端入口。
-
-| feature | 默认 | 内容 |
-|---|---|---|
-| `egui` | 是 | `run_egui`、`RunConfig`、`egui_backend::WindowStatus` |
-| `devtools` | 是 | `DevtoolsPlugin`、`DebugDraw` |
-
-## 最小示例
+统一导出各模块，提供 prelude、窗口和无窗口运行入口。
 
 ```rust,no_run
 use trellia::prelude::*;
@@ -23,4 +15,4 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-完整示例见 `examples/lane_demo`。
+[用法与边界](../../docs/crates/trellia.md) · [迁移说明](../../docs/engine-stage-1-migration.md)

@@ -160,10 +160,7 @@ impl Scene for SpritesScene {
         let input = world.resources.expect::<Input>();
         let pause = input.key_just_pressed(Key::Escape);
         let flip = input.key_just_pressed(FLIP_KEY);
-        let click = input
-            .mouse_just_pressed(MouseButton::Left)
-            .then_some(input.mouse_pos)
-            .flatten();
+        let clicks: Vec<_> = input.presses(MouseButton::Left).collect();
         if pause {
             world
                 .resources
@@ -178,7 +175,7 @@ impl Scene for SpritesScene {
                 sprite.flip_x = value;
             }
         }
-        if let Some(pos) = click {
+        for pos in clicks {
             world.commands.spawn((
                 Transform2D::new(pos),
                 ClickMark(Timer::once(CLICK_MARK_TICKS)),
@@ -216,12 +213,8 @@ impl Scene for PauseScene {
         "Paused"
     }
 
-    fn on_enter(&mut self, world: &mut World) {
-        world.resources.expect_mut::<Time>().paused = true;
-    }
-
-    fn on_exit(&mut self, world: &mut World) {
-        world.resources.expect_mut::<Time>().paused = false;
+    fn freezes_simulation(&self) -> bool {
+        true
     }
 
     fn update(&mut self, world: &mut World) {
@@ -325,8 +318,12 @@ mod tests {
             .top_name()
     }
 
-    fn time_mut(runner: &mut HeadlessRunner) -> &mut Time {
-        runner.app_mut().world_mut().resources.expect_mut::<Time>()
+    fn control_mut(runner: &mut HeadlessRunner) -> &mut SimulationControl {
+        runner
+            .app_mut()
+            .world_mut()
+            .resources
+            .expect_mut::<SimulationControl>()
     }
 
     #[test]
@@ -345,6 +342,42 @@ mod tests {
         assert_eq!(circles(&runner).len(), 1, "1 秒内仍可见");
         runner.frames(1);
         assert!(circles(&runner).is_empty(), "1 秒后消失");
+    }
+
+    #[test]
+    fn two_clicks_produce_exactly_two_marks_and_sounds() {
+        let mut r = trellia::run_headless(build_app(1));
+        let points = [Vec2::new(210.0, 400.0), Vec2::new(150.0, 400.0)];
+        let events = points
+            .into_iter()
+            .flat_map(|p| {
+                [true, false].map(|pressed| InputEvent::PointerButton {
+                    button: MouseButton::Left,
+                    pressed,
+                    pos_px: Some(p),
+                })
+            })
+            .collect();
+        r.frame_with(FrameInput {
+            window_size_px: (1280, 720),
+            real_dt: Time::FIXED_DT * 0.25,
+            events,
+            ..Default::default()
+        });
+        assert_eq!(circles(&r), points);
+        r.frame_with(FrameInput {
+            window_size_px: (1280, 720),
+            real_dt: Time::FIXED_DT * 5.0,
+            ..Default::default()
+        });
+        assert_eq!(circles(&r), points);
+        let log = r.take_audio_log();
+        assert_eq!(log.len(), 2);
+        let blip = r.app().world().resources.expect::<Sounds>().blip;
+        assert!(
+            log.iter()
+                .all(|req| matches!(req, AudioRequest::PlaySfx{clip,..} if *clip==blip))
+        );
     }
 
     #[test]
@@ -392,10 +425,13 @@ mod tests {
     fn devtools_step_advances_one_tick_while_paused() {
         let mut runner = trellia::run_headless(build_app(1));
         runner.press_key(Key::F1);
-        time_mut(&mut runner).paused = true;
+        control_mut(&mut runner).set_debug_paused(true);
+        assert!(!control_mut(&mut runner).is_paused());
         let tick = runner.app().world().resources.expect::<Time>().fixed_tick;
-        time_mut(&mut runner).step_once = true;
+        control_mut(&mut runner).request_step();
         runner.frames(5);
+        assert!(control_mut(&mut runner).reasons().debug);
+        assert!(!control_mut(&mut runner).step_pending());
         let time = runner.app().world().resources.expect::<Time>();
         assert_eq!(time.fixed_tick, tick + 1);
     }

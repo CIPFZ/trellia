@@ -72,7 +72,7 @@ pub enum DrawKind {
 
 /// 本帧绘制命令列表，作为资源存在 World 中（UC-21、UC-25、UC-27）。
 ///
-/// `Stage::Render` 开始时由 `GfxPlugin` 清空；后端读取 `sorted()`。
+/// `BeginRender` 时由 `GfxPlugin` 清空；后端读取 `sorted()`。
 #[derive(Clone, Debug, Default)]
 pub struct DrawList {
     cmds: Vec<DrawCmd>,
@@ -319,7 +319,7 @@ impl DrawList {
     }
 }
 
-/// `Stage::Render` 首个系统：清空上一帧命令。
+/// `BeginRender`：清空上一帧命令。
 pub(crate) fn clear_draw_list(world: &mut World) {
     if let Some(list) = world.resources.get_mut::<DrawList>() {
         list.clear();
