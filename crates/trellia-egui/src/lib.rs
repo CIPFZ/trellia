@@ -133,7 +133,7 @@ pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
             if let Some(bytes) = font {
                 fonts::setup_fonts(&cc.egui_ctx, bytes);
             }
-            let mut backend = EguiApp::new(app, title);
+            let mut backend = EguiApp::new(app, title, &cc.egui_ctx);
             backend.window.fatal = channel;
             Ok(Box::new(backend))
         }),
@@ -197,8 +197,10 @@ struct EguiApp<B = RodioBackend> {
 }
 
 impl EguiApp {
-    fn new(app: App, title: String) -> Self {
-        Self::with_audio(app, title, RodioBackend::new())
+    fn new(app: App, title: String, ctx: &egui::Context) -> Self {
+        let audio = RodioBackend::new();
+        audio.attach_window(ctx);
+        Self::with_audio(app, title, audio)
     }
 }
 

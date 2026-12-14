@@ -1,9 +1,13 @@
-//! rodio 音频后端（SPEC.md 11.2，ADR-006；音乐交叉淡化 ADR-011）。
+//! rodio 音频后端（SPEC.md 11.2，ADR-006；音乐交叉淡化 ADR-011；输出设备 ADR-028）。
+
+mod output;
 
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use output::{Opened, StreamReport, Waker};
 
 use rodio::Source;
 use trellia_assets::{Assets, Handle};
@@ -75,9 +79,12 @@ where
         })
 }
 
-/// 基于 rodio 的音频后端。设备打开失败时记录 `log::error!` 并降级为静默。对应 UC-50、UC-51、UC-52。
+/// 基于 rodio 的音频后端。只打开系统默认输出，缓冲区由系统决定（ADR-028）。
+/// 打开失败时记录 `log::error!` 并降级为静默。对应 UC-50、UC-51、UC-52。
 pub struct RodioBackend {
-    device: Option<rodio::MixerDeviceSink>,
+    device: Option<Opened>,
+    report: StreamReport,
+    waker: Arc<Waker>,
     music: Option<MusicTrack>,
     /// 交叉淡化中正在淡出的旧音乐（静音后自行停止，下次处理请求时清理）。
     fading: Vec<MusicTrack>,
@@ -93,20 +100,29 @@ impl Default for RodioBackend {
 }
 
 impl RodioBackend {
-    /// 打开默认音频输出设备；失败时返回静默后端。
+    /// 打开系统默认音频输出；失败时返回静默后端。
     #[must_use]
     pub fn new() -> Self {
-        let device = match rodio::DeviceSinkBuilder::open_default_sink() {
-            Ok(mut device) => {
-                device.log_on_drop(false);
-                Some(device)
+        let waker = Arc::new(Waker::default());
+        let device = match output::open_default_output(&waker) {
+            Ok(opened) => {
+                log::info!("音频输出已打开（{}）", opened.format());
+                Some(opened)
             }
             Err(e) => {
                 log::error!("音频设备初始化失败，降级为静默后端: {e}");
                 None
             }
         };
-        Self::from_device(device)
+        Self {
+            waker,
+            ..Self::from_device(device)
+        }
+    }
+
+    /// 窗口创建后接入唤醒，供流回调在等待中的窗口上请求重绘（ADR-025）。
+    pub(crate) fn attach_window(&self, ctx: &egui::Context) {
+        self.waker.attach(ctx.clone());
     }
 
     #[cfg(test)]
@@ -114,9 +130,11 @@ impl RodioBackend {
         Self::from_device(None)
     }
 
-    fn from_device(device: Option<rodio::MixerDeviceSink>) -> Self {
+    fn from_device(device: Option<Opened>) -> Self {
         Self {
             device,
+            report: StreamReport::default(),
+            waker: Arc::default(),
             music: None,
             fading: Vec::new(),
             sfx: Vec::new(),
@@ -182,9 +200,18 @@ impl RodioBackend {
 
 impl AudioBackend for RodioBackend {
     fn handle(&mut self, req: AudioRequest, clips: &Assets<AudioClip>) {
-        let Some(device) = &self.device else {
+        let Some(opened) = &self.device else {
             return;
         };
+        self.report.flush(&opened.signal, Instant::now());
+        if let Some(kind) = opened.signal.broken() {
+            log::warn!("音频输出流失效（{kind:?}），降级为静默后端");
+            self.device = None;
+            self.stop_all_music();
+            self.sfx.clear();
+            return;
+        }
+        let device = &opened.sink;
         self.sfx.retain(|(_, _, player)| !player.empty());
         self.fading.retain(|track| !track.player.empty());
         match req {
@@ -276,14 +303,7 @@ mod tests {
     #[test]
     fn silent_backend_accepts_crossfade() {
         // 无设备时（CI）只验证请求被接受且不 panic；真实播放见 ADR-011 的人工核对
-        let mut backend = RodioBackend {
-            device: None,
-            music: None,
-            fading: Vec::new(),
-            sfx: Vec::new(),
-            sfx_volume: 1.0,
-            music_volume: 1.0,
-        };
+        let mut backend = RodioBackend::silent();
         let mut clips = Assets::default();
         let h = clips.add(trellia_assets::AudioBytes {
             bytes: Vec::new().into(),
