@@ -49,13 +49,36 @@ pub(crate) struct Requested {
 pub(crate) struct TextureCache {
     pub requested: HashMap<Key, Requested>,
     pass: u64,
+    // 本遍最先通过验证的两个绑定。仅读 ID 和尺寸，不持有额外纹理。
+    ready: [Option<(Key, Binding)>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Binding {
+    id: egui::TextureId,
+    size: [usize; 2],
+}
+
+impl Requested {
+    fn binding(&self) -> Binding {
+        Binding {
+            id: self.texture.id(),
+            size: self.size,
+        }
+    }
 }
 
 impl TextureCache {
-    fn binding(&self, key: Key) -> Option<&Requested> {
+    fn binding(&self, key: Key) -> Option<Binding> {
+        for &(k, b) in self.ready.iter().flatten() {
+            if k == key {
+                return Some(b);
+            }
+        }
         self.requested
             .get(&key)
             .filter(|tex| tex.checked_pass == self.pass)
+            .map(Requested::binding)
     }
 
     pub fn prepare(
@@ -70,16 +93,20 @@ impl TextureCache {
         if self.pass == 0 {
             self.requested.clear();
         }
+        self.ready = [None; 2];
+        let mut slots = self.ready.iter_mut();
         let mut issues = HashMap::new();
-        let mut previous = None;
+        let mut recent = [None; 2];
         for cmd in cmds {
-            let DrawKind::Sprite { image: key, .. } = cmd.kind else {
+            let (DrawKind::Sprite { image: key, .. } | DrawKind::Affine { image: key, .. }) =
+                cmd.kind
+            else {
                 continue;
             };
-            if previous == Some(key) {
+            if recent.contains(&Some(key)) {
                 continue;
             }
-            previous = Some(key);
+            recent = [Some(key), recent[0]];
             let entry = self.requested.entry(key);
             if matches!(&entry, Entry::Occupied(e) if e.get().checked_pass == self.pass)
                 || issues.contains_key(&key)
@@ -98,6 +125,9 @@ impl TextureCache {
             if let Entry::Occupied(mut current) = entry {
                 if current.get().size == size {
                     current.get_mut().checked_pass = self.pass;
+                    if let Some(slot) = slots.next() {
+                        *slot = Some((key, current.get().binding()));
+                    }
                     continue;
                 }
                 current.remove();
@@ -118,14 +148,117 @@ impl TextureCache {
     }
 }
 
-/// 按排序后的顺序绘制全部命令。连续的同纹理精灵合并为一个 Mesh。
-pub(crate) fn paint(painter: &Painter, cmds: &[DrawCmd], map: Mapper, textures: &TextureCache) {
-    let mut batch: Option<Mesh> = None;
-    let flush = |batch: &mut Option<Mesh>| {
-        if let Some(mesh) = batch.take() {
+pub(crate) type DrawError = (u32, Key, &'static str);
+
+// 限制点坐标，给后端的差值、平方长度和裁剪运算保留余量。
+fn safe(p: Pos2) -> bool {
+    p.x.abs() <= 1e15 && p.y.abs() <= 1e15
+}
+
+fn append_quad(mesh: &mut Mesh, points: [Pos2; 4], uv: egui::Rect, color: Color32, mirrored: bool) {
+    let i = mesh.vertices.len() as u32;
+    let [a, b] = if mirrored {
+        [i + 2, i + 1]
+    } else {
+        [i + 1, i + 2]
+    };
+    mesh.indices.extend_from_slice(&[i, a, b, b, a, i + 3]);
+    let coords = [
+        uv.left_top(),
+        uv.right_top(),
+        uv.left_bottom(),
+        uv.right_bottom(),
+    ];
+    mesh.vertices
+        .extend_from_slice(&std::array::from_fn::<_, 4, _>(|j| egui::epaint::Vertex {
+            pos: points[j],
+            uv: coords[j],
+            color,
+        }));
+}
+
+enum Target {
+    Sprite(egui::Rect),
+    Affine([Pos2; 4], bool),
+}
+
+#[cold]
+fn placeholder(painter: &Painter, target: Target) {
+    let color = Color32::from_rgb(224, 32, 160);
+    let points = match target {
+        Target::Sprite(r) => {
+            painter.rect_filled(r, 0.0, color);
+            [
+                r.left_top(),
+                r.right_top(),
+                r.left_bottom(),
+                r.right_bottom(),
+            ]
+        }
+        Target::Affine(points, mirrored) => {
+            let mut mesh = Mesh::default();
+            let white = egui::epaint::WHITE_UV;
+            append_quad(
+                &mut mesh,
+                points,
+                egui::Rect::from_min_max(white, white),
+                color,
+                mirrored,
+            );
             painter.add(egui::Shape::mesh(mesh));
+            points
         }
     };
+    let stroke = Stroke::new(1.5, Color32::BLACK);
+    painter.line_segment([points[0], points[3]], stroke);
+    painter.line_segment([points[2], points[1]], stroke);
+}
+
+fn valid_source(src: Rect, [w, h]: [usize; 2]) -> bool {
+    src.min.x >= 0.
+        && src.min.y >= 0.
+        && src.max.x <= w as f32
+        && src.max.y <= h as f32
+        && src.min.x < src.max.x
+        && src.min.y < src.max.y
+}
+
+fn flush(painter: &Painter, batch: &mut Option<Mesh>) {
+    if let Some(mesh) = batch.take() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+impl Binding {
+    fn mesh<'a>(&self, painter: &Painter, batch: &'a mut Option<Mesh>) -> &'a mut Mesh {
+        let id = self.id;
+        if batch
+            .as_ref()
+            .is_some_and(|m| m.texture_id != id || m.vertices.len() > u32::MAX as usize - 3)
+        {
+            flush(painter, batch);
+        }
+        batch.get_or_insert_with(|| Mesh::with_texture(id))
+    }
+
+    fn uv(&self, src: Rect) -> egui::Rect {
+        let [w, h] = self.size.map(|x| x as f32);
+        egui::Rect::from_min_max(
+            Pos2::new(src.min.x / w, src.min.y / h),
+            Pos2::new(src.max.x / w, src.max.y / h),
+        )
+    }
+}
+
+/// 按排序后的顺序绘制。相邻同纹理图片共享 Mesh，命令问题独立于整图诊断。
+pub(crate) fn paint(
+    painter: &Painter,
+    cmds: &[DrawCmd],
+    map: Mapper,
+    textures: &TextureCache,
+) -> Vec<DrawError> {
+    let mut errors = Vec::new();
+    let mut batch: Option<Mesh> = None;
     for cmd in cmds {
         match &cmd.kind {
             DrawKind::Sprite {
@@ -135,38 +268,73 @@ pub(crate) fn paint(painter: &Painter, cmds: &[DrawCmd], map: Mapper, textures: 
                 tint,
                 flip_x,
             } => {
-                let Some(binding) = textures.binding(*image) else {
-                    flush(&mut batch);
-                    let r = map.rect(*dst);
-                    painter.rect_filled(r, 0.0, Color32::from_rgb(224, 32, 160));
-                    let stroke = Stroke::new(1.5, Color32::BLACK);
-                    painter.line_segment([r.left_top(), r.right_bottom()], stroke);
-                    painter.line_segment([r.left_bottom(), r.right_top()], stroke);
+                let r = map.rect(*dst);
+                if !safe(r.min) || !safe(r.max) || !cmd.sort_y.is_finite() {
+                    errors.push((cmd.seq, *image, "目标矩形或排序键"));
+                    continue;
+                }
+                // 旧 Sprite 允许越界采样，沿用边缘钳制（D4）。
+                let binding = textures.binding(*image);
+                if let Some(b) =
+                    binding.filter(|_| src_px.min.is_finite() && src_px.max.is_finite())
+                {
+                    let mut uv = b.uv(*src_px);
+                    if *flip_x {
+                        std::mem::swap(&mut uv.min.x, &mut uv.max.x);
+                    }
+                    b.mesh(painter, &mut batch)
+                        .add_rect_with_uv(r, uv, to_color32(*tint));
+                } else {
+                    flush(painter, &mut batch);
+                    if binding.is_some() {
+                        errors.push((cmd.seq, *image, "源矩形非有限"));
+                    }
+                    placeholder(painter, Target::Sprite(r));
+                }
+            }
+            DrawKind::Affine {
+                image,
+                src_px,
+                quad,
+                tint,
+            } => {
+                let points = quad.corners().map(|p| map.pos(p));
+                if !cmd.sort_y.is_finite() || !points.iter().copied().all(safe) {
+                    errors.push((cmd.seq, *image, "仿射顶点或排序键"));
+                    continue;
+                }
+                let Some(tint) = tint.color() else {
+                    errors.push((cmd.seq, *image, "仿射着色"));
                     continue;
                 };
-                let id = binding.texture.id();
-                if batch.as_ref().is_some_and(|m| m.texture_id != id) {
-                    flush(&mut batch);
+                // f64 避免极小边向量的乘积下溢。无面积阈值。
+                let det = quad.u.as_dvec2().perp_dot(quad.v.as_dvec2());
+                if det == 0. {
+                    continue;
                 }
-                let mesh = batch.get_or_insert_with(|| Mesh::with_texture(id));
-                let [w, h] = binding.size;
-                let (w, h) = (w as f32, h as f32);
-                let (mut u0, mut u1) = (src_px.min.x / w, src_px.max.x / w);
-                if *flip_x {
-                    std::mem::swap(&mut u0, &mut u1);
+                let binding = textures.binding(*image);
+                if let Some(b) = binding.filter(|b| valid_source(*src_px, b.size)) {
+                    append_quad(
+                        b.mesh(painter, &mut batch),
+                        points,
+                        b.uv(*src_px),
+                        to_color32(tint),
+                        det < 0.,
+                    );
+                } else {
+                    flush(painter, &mut batch);
+                    if binding.is_some() {
+                        errors.push((cmd.seq, *image, "源矩形非正、非有限或越界"));
+                    }
+                    placeholder(painter, Target::Affine(points, det < 0.));
                 }
-                let uv = egui::Rect::from_min_max(
-                    Pos2::new(u0, src_px.min.y / h),
-                    Pos2::new(u1, src_px.max.y / h),
-                );
-                mesh.add_rect_with_uv(map.rect(*dst), uv, to_color32(*tint));
             }
             DrawKind::Rect {
                 rect,
                 color,
                 stroke,
             } => {
-                flush(&mut batch);
+                flush(painter, &mut batch);
                 let r = map.rect(*rect);
                 match stroke {
                     None => {
@@ -188,7 +356,7 @@ pub(crate) fn paint(painter: &Painter, cmds: &[DrawCmd], map: Mapper, textures: 
                 color,
                 stroke,
             } => {
-                flush(&mut batch);
+                flush(painter, &mut batch);
                 let (c, r) = (map.pos(*center), map.size(*radius));
                 match stroke {
                     None => {
@@ -206,7 +374,7 @@ pub(crate) fn paint(painter: &Painter, cmds: &[DrawCmd], map: Mapper, textures: 
                 color,
                 align,
             } => {
-                flush(&mut batch);
+                flush(painter, &mut batch);
                 let anchor = match align {
                     TextAlign::Left => egui::Align2::LEFT_TOP,
                     TextAlign::Center => egui::Align2::CENTER_TOP,
@@ -222,7 +390,8 @@ pub(crate) fn paint(painter: &Painter, cmds: &[DrawCmd], map: Mapper, textures: 
             }
         }
     }
-    flush(&mut batch);
+    flush(painter, &mut batch);
+    errors
 }
 
 #[cfg(test)]

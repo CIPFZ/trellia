@@ -157,7 +157,7 @@ fn debug_draw_system(world: &mut World) {
                     color,
                     align,
                 } => list.text_aligned(Layer::DEBUG, pos, text, size, color, align),
-                DrawKind::Circle { .. } | DrawKind::Sprite { .. } => {}
+                DrawKind::Circle { .. } | DrawKind::Sprite { .. } | DrawKind::Affine { .. } => {}
             }
         }
     }

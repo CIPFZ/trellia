@@ -297,20 +297,17 @@ impl<B: AudioBackend> EguiApp<B> {
         let world = self.app.world_mut();
         let viewport = *world.resources.expect::<Viewport>();
         let Some(mut list) = world.resources.remove::<DrawList>() else {
-            world
-                .resources
-                .expect_mut::<TextureDiagnostics>()
-                .update(Default::default());
+            let diagnostics = world.resources.expect_mut::<TextureDiagnostics>();
+            diagnostics.update(Default::default());
+            diagnostics.update_draw(Default::default());
             return;
         };
         let cmds = list.sorted();
         let issues =
             self.textures
                 .prepare(ctx, cmds, world.resources.get::<Assets<Image>>(), limits);
-        world
-            .resources
-            .expect_mut::<TextureDiagnostics>()
-            .update(issues);
+        let diagnostics = world.resources.expect_mut::<TextureDiagnostics>();
+        diagnostics.update(issues);
         let map = paint::Mapper {
             viewport,
             pixels_per_point: ctx.pixels_per_point(),
@@ -319,7 +316,8 @@ impl<B: AudioBackend> EguiApp<B> {
         // letterbox 区域与逻辑区域底色均为黑色；逻辑区域外的内容被裁剪
         painter.rect_filled(ctx.content_rect(), 0.0, egui::Color32::BLACK);
         let clip = egui::Rect::from_min_max(map.pos(Vec2::ZERO), map.pos(viewport.logical_size));
-        paint::paint(&painter.with_clip_rect(clip), cmds, map, &self.textures);
+        let errors = paint::paint(&painter.with_clip_rect(clip), cmds, map, &self.textures);
+        diagnostics.update_draw(errors);
         world.resources.insert(list);
     }
 }
@@ -600,3 +598,6 @@ mod e2_tests;
 
 #[cfg(test)]
 mod e4_tests;
+
+#[cfg(test)]
+mod affine_tests;

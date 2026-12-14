@@ -11,12 +11,61 @@ use crate::{Color, Layer, Rect, TextAlign};
 pub struct DrawCmd {
     /// 层，小者先绘制。
     pub layer: Layer,
-    /// 同层内按此排序，小者先绘制（UC-21）；非精灵命令为 0（ADR-004）。
+    /// 同层内按此排序，小者先绘制（UC-21）；未指定的形状为 0（ADR-009）。
     pub sort_y: f32,
     /// 提交顺序，前两者相同时的排序键。
     pub seq: u32,
     /// 绘制内容。
     pub kind: DrawKind,
+}
+
+/// 仿射图片在逻辑空间的完整两边和原点（UC-20、24，ADR-029）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AffineQuad {
+    /// 源图左上角的目标位置。归一化锚点 (x,y) 对准 P 时取 P − xU − yV。
+    pub origin: Vec2,
+    /// 从左上到右上，含完整宽度。
+    pub u: Vec2,
+    /// 从左上到左下，含完整高度。可与 u 不垂直。
+    pub v: Vec2,
+}
+
+impl AffineQuad {
+    /// 按源图的左上、右上、左下、右下顺序返回逻辑顶点（UC-24）。
+    #[must_use]
+    pub fn corners(self) -> [Vec2; 4] {
+        let Self { origin, u, v } = self;
+        [origin, origin + u, origin + v, origin + u + v]
+    }
+}
+
+/// 仿射命令内联的线性乘色，每分量 16 位，避免扩大普通精灵命令（UC-24）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AffineTint([u16; 4]);
+
+impl From<Color> for AffineTint {
+    fn from(c: Color) -> Self {
+        // 保留一个非有限标记，不能让 NaN 静默变成黑色。
+        Self([c.r, c.g, c.b, c.a].map(|x| {
+            if x.is_finite() {
+                (x.clamp(0., 1.) * 65534. + 0.5) as u16
+            } else {
+                u16::MAX
+            }
+        }))
+    }
+}
+
+impl AffineTint {
+    /// 还原线性乘色。原输入含非有限分量时返回 None（UC-24）。
+    #[must_use]
+    pub fn color(self) -> Option<Color> {
+        if self.0.contains(&u16::MAX) {
+            return None;
+        }
+        let [r, g, b, a] = self.0.map(|v| f32::from(v) / 65534.);
+        Some(Color::rgba(r, g, b, a))
+    }
 }
 
 /// 绘制内容。坐标均为逻辑坐标。对应 UC-24、UC-25、UC-27。
@@ -34,6 +83,17 @@ pub enum DrawKind {
         tint: Color,
         /// 水平翻转。
         flip_x: bool,
+    },
+    /// 仿射纹理四边形（UC-24）。镜像由边向量表达。
+    Affine {
+        /// 图像。
+        image: Handle<Image>,
+        /// 以图像像素为单位的源矩形。
+        src_px: Rect,
+        /// 逻辑目标四边形。
+        quad: AffineQuad,
+        /// 线性乘色。
+        tint: AffineTint,
     },
     /// 矩形。
     Rect {
@@ -86,6 +146,7 @@ pub struct DrawCmdBuilder<'a> {
 
 impl DrawCmdBuilder<'_> {
     /// 设置着色。
+    #[inline]
     pub fn tint(&mut self, color: Color) -> &mut Self {
         if let DrawKind::Sprite { tint, .. } = &mut self.cmd.kind {
             *tint = color;
@@ -94,6 +155,7 @@ impl DrawCmdBuilder<'_> {
     }
 
     /// 设置水平翻转。
+    #[inline]
     pub fn flip_x(&mut self, flip: bool) -> &mut Self {
         if let DrawKind::Sprite { flip_x, .. } = &mut self.cmd.kind {
             *flip_x = flip;
@@ -109,6 +171,7 @@ impl DrawList {
         self.next_seq = 0;
     }
 
+    #[inline]
     fn push(&mut self, layer: Layer, sort_y: f32, kind: DrawKind) -> &mut DrawCmd {
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -123,6 +186,7 @@ impl DrawList {
     }
 
     /// 提交精灵（默认白色着色、不翻转），返回修饰器。
+    #[inline]
     pub fn sprite(
         &mut self,
         layer: Layer,
@@ -141,6 +205,29 @@ impl DrawList {
         DrawCmdBuilder {
             cmd: self.push(layer, sort_y, kind),
         }
+    }
+
+    /// 提交仿射图片（UC-21、24）。按局部遮挡顺序连续提交同层同 sort_y 的部件。
+    #[inline]
+    pub fn affine(
+        &mut self,
+        layer: Layer,
+        sort_y: f32,
+        image: Handle<Image>,
+        src_px: Rect,
+        quad: AffineQuad,
+        tint: Color,
+    ) {
+        self.push(
+            layer,
+            sort_y,
+            DrawKind::Affine {
+                image,
+                src_px,
+                quad,
+                tint: tint.into(),
+            },
+        );
     }
 
     /// 提交实心矩形。
@@ -377,5 +464,26 @@ mod tests {
         let order: Vec<u32> = list.sorted().iter().map(|c| c.seq).collect();
         assert_eq!(order, vec![5, 2, 3, 4, 0, 1]);
         assert!((list.sorted()[5].sort_y - 300.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod affine_tests {
+    use super::*;
+    #[test]
+    fn tint_preserves_endpoints_and_bounds_linear_error() {
+        for c in [Color::BLACK, Color::WHITE, Color::TRANSPARENT] {
+            assert_eq!(AffineTint::from(c).color(), Some(c));
+        }
+        for i in 0..=1000 {
+            let a = i as f32 / 1000.;
+            let c = AffineTint::from(Color::rgba(a, a, a, a)).color().unwrap();
+            assert!((c.a - a).abs() < 7.8e-6);
+        }
+        assert!(
+            AffineTint::from(Color::WHITE.with_alpha(f32::NAN))
+                .color()
+                .is_none()
+        );
     }
 }
