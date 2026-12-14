@@ -57,7 +57,7 @@
 - `RodioBackend`：每个音效一个 `rodio::Player`，播完后在下次处理请求时回收；同一 clip 同时最多 8 路，
   超出则忽略新请求；音乐使用单一常驻 `Player`。音效实际音量 = 请求音量 × 音效总线音量；
   `SetBusVolume` 立即作用于对应总线上所有正在播放的 `Player`。设备打开失败时 `log::error!`
-  并降级为静默（所有请求被忽略）。
+  并降级为静默（所有请求被忽略）。设备策略、静默期间的状态与恢复见 [ADR-028](ADR-028-audio-output-device.md)。
 
 ### 8. HeadlessRunner 输入与音频
 

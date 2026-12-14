@@ -8,6 +8,8 @@
 
 首帧或尺寸、缩放变化帧先建立 UI 布局。`RunConfig.font_path` 可提供有授权的回退字体。
 
+`RodioBackend` 只打开系统默认输出，缓冲区由系统决定，跟随系统路由切换，不自行改用其他设备。打开失败的日志含错误类型和请求配置，不含设备名。流失效后在后台有限退避重建，用尽后窗口重新获得焦点、恢复可见或收到 `retry_output()` 时再试。冻结窗口按重试期限唤醒，见 [ADR-028](../decisions/ADR-028-audio-output-device.md)。
+
 ```rust
 use trellia_core::App;
 use trellia_egui::{RepaintPolicy, TextureLimits};

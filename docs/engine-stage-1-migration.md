@@ -18,6 +18,7 @@
 | [ADR-021](decisions/ADR-021-texture-preflight-and-fallback.md) 预检 | §5.2、11.2 及 ADR-005 窗口错误路径 | assets/tests/d4_image.rs、egui/tests/d3_textures.rs、egui/src/d4_tests.rs |
 | [ADR-023](decisions/ADR-023-readonly-layout-and-timing.md) 只读定义 | §5、6、10 新增可选读取路径，严格加载仍有效 | gfx/tests/d6_readonly.rs、d6_boundaries.rs、egui/src/d6_tests.rs |
 | [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 等待 | §11.2 的无条件重绘改为默认持续、显式选择等待 | core/tests/e2_clock.rs、egui/src/e2_tests.rs、devtools/tests/e2_panel.rs 和 E1/E2 独立对照 |
+| [ADR-028](decisions/ADR-028-audio-output-device.md) 音频设备 | §11.2、ADR-006 §7 的失败即静默，补充系统默认输出、诊断与有限重建 | egui/src/audio.rs 及子模块、egui/src/audio_tests.rs |
 
 测试路径省略了 `crates/trellia-` 前缀。
 
@@ -51,6 +52,7 @@
 - `GfxPlugin` 只注册固定步 `AnimationEvent`。同一步读者注册在动画生产者之后，读 `world.events.this_tick::<AnimationEvent>()`。Update 至 CollectStats 读 `frame_batch::<AnimationEvent>()`。记录含 `tick`、同类型本步从零开始的 `ordinal` 和 `value`。多读者不取走数据，不合并重复值，跨类型全序用同一枚举。后端 UI 与帧后读取已为空。
 - 纯模拟需要观察时用 `app.step_ticks_with(n, |world| { /* 读 this_tick */ })`，每步 ECS 提交后读一次，随即回收。不得积压到恢复帧。详见 [固定步事件](crates/trellia-core.md)。
 - lane_demo 以对局标识隔离发射与命中事实。切局提交后由 Render 转当前局瞬态音效，保留同局最后一击与重复请求。音乐继续由生命周期管理。`AudioQueue` 首遍 UI 后由后端独占 drain，重排新增请求留到下帧。下次 PrepareAudio 仅丢弃未取走的封存前缀。无窗口长测定期 `take_audio_log()`。自建后端沿用 [C3 的消费时点](crates/trellia-audio.md)。
+- `AudioRequest` 新增 `RetryOutput`，穷尽匹配需补分支。`AudioBackend::maintain` 有默认实现。窗口后端在蓝牙等设备上不再因固定缓冲失败，设备恢复后续播最新循环音乐。[音频设备](decisions/ADR-028-audio-output-device.md)
 
 ## 资产、纹理和等待
 

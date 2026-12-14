@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Instant;
+
 use trellia_assets::{AssetError, AssetServer, Assets, AudioBytes, Handle};
 use trellia_core::{App, FrameBoundary, Plugin, World};
 
@@ -59,6 +61,9 @@ pub enum AudioRequest {
         /// 音量 0..1。
         volume: f32,
     },
+    /// 输出设备不可用时，请后端立即开始新一轮打开尝试；设备正常或已有尝试在途时无效果，
+    /// 不改变音量和音乐（UC-50 ～ UC-52，ADR-028）。
+    RetryOutput,
 }
 
 /// 资源：游戏层通过它发出音频请求，后端每帧 drain。对应 UC-50 ～ UC-53。
@@ -103,6 +108,12 @@ impl AudioQueue {
             .push(AudioRequest::SetBusVolume { bus, volume });
     }
 
+    /// 请后端重新探测系统默认输出，供“重新检测音频设备”之类的设置项使用（ADR-028）。
+    /// 对应 UC-50 ～ UC-52。
+    pub fn retry_output(&mut self) {
+        self.requests.push(AudioRequest::RetryOutput);
+    }
+
     /// 取走全部请求（后端调用）。
     pub fn drain(&mut self) -> std::vec::Drain<'_, AudioRequest> {
         self.pending_at_frame_end = 0;
@@ -120,6 +131,13 @@ impl AudioQueue {
 pub trait AudioBackend {
     /// 执行一条请求；`clips` 用于解析句柄。
     fn handle(&mut self, req: AudioRequest, clips: &Assets<AudioClip>);
+
+    /// 维护输出设备（ADR-028）。窗口后端在每个外帧首遍交付本帧请求后调用一次；`resumed` 表示
+    /// 窗口刚重新获得焦点或恢复可见。返回下次需要调用的最早时刻，`None` 表示不需要定时唤醒。
+    /// 默认无设备可维护。对应 UC-50 ～ UC-52。
+    fn maintain(&mut self, _now: Instant, _resumed: bool) -> Option<Instant> {
+        None
+    }
 }
 
 /// 音频插件。安装队列、补齐音频资产库，并占用 PrepareAudio 和 SealAudio（UC-50 ～ UC-53）。
@@ -229,6 +247,29 @@ mod tests {
             AudioRequest::CrossfadeMusic { clip, ticks: 90 } if clip == h
         ));
         assert!(q.peek().is_empty());
+    }
+
+    #[test]
+    fn retry_output_is_ordered_and_default_backend_needs_no_wakeup() {
+        let (clips, h) = clip();
+        let mut q = AudioQueue::default();
+        q.set_bus_volume(AudioBus::Music, 0.2);
+        q.retry_output();
+        q.play_sfx(h);
+        let drained: Vec<_> = q.drain().collect();
+        assert!(matches!(
+            drained.as_slice(),
+            [
+                AudioRequest::SetBusVolume { .. },
+                AudioRequest::RetryOutput,
+                AudioRequest::PlaySfx { .. }
+            ]
+        ));
+        let mut backend = Recorder(Vec::new());
+        for req in drained {
+            backend.handle(req, &clips);
+        }
+        assert_eq!(backend.maintain(std::time::Instant::now(), true), None);
     }
 
     #[test]
