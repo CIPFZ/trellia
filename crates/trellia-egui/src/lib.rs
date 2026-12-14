@@ -194,6 +194,36 @@ struct EguiApp<B = RodioBackend> {
     last_frame: Option<Instant>,
     shown_title: String,
     frame_ms: VecDeque<f32>,
+    audio_wake: AudioWake,
+}
+
+/// 音频设备维护的窗口侧状态：恢复提示与下次维护期限（ADR-028）。
+struct AudioWake {
+    focused: bool,
+    hidden: bool,
+    resumed: bool,
+    due: Option<Instant>,
+}
+
+impl Default for AudioWake {
+    fn default() -> Self {
+        Self {
+            focused: true,
+            hidden: false,
+            resumed: false,
+            due: None,
+        }
+    }
+}
+
+impl AudioWake {
+    /// 根窗口重新获得焦点或从明确隐藏恢复时，提示后端可重新探测设备。
+    fn observe(&mut self, raw: &egui::RawInput) {
+        let hidden = raw.viewport().visible() == Some(false);
+        self.resumed |= (raw.focused && !self.focused) || (self.hidden && !hidden);
+        self.focused = raw.focused;
+        self.hidden = hidden;
+    }
 }
 
 impl EguiApp {
@@ -216,24 +246,25 @@ impl<B: AudioBackend> EguiApp<B> {
             last_frame: None,
             shown_title: title,
             frame_ms: VecDeque::with_capacity(60),
+            audio_wake: AudioWake::default(),
         }
     }
 
-    /// 取走本帧音频请求交给 rodio。
+    /// 取走本帧音频请求交给后端，再维护一次输出设备。
     fn play_audio(&mut self) {
         let world = self.app.world_mut();
-        let Some(queue) = world.resources.get_mut::<AudioQueue>() else {
-            return;
-        };
-        let requests: Vec<_> = queue.drain().collect();
-        if requests.is_empty() {
-            return;
+        if let Some(queue) = world.resources.get_mut::<AudioQueue>() {
+            let requests: Vec<_> = queue.drain().collect();
+            if !requests.is_empty() {
+                let empty = Assets::<AudioClip>::default();
+                let clips = world.resources.get::<Assets<AudioClip>>().unwrap_or(&empty);
+                for req in requests {
+                    self.audio.handle(req, clips);
+                }
+            }
         }
-        let empty = Assets::<AudioClip>::default();
-        let clips = world.resources.get::<Assets<AudioClip>>().unwrap_or(&empty);
-        for req in requests {
-            self.audio.handle(req, clips);
-        }
+        let resumed = std::mem::take(&mut self.audio_wake.resumed);
+        self.audio_wake.due = self.audio.maintain(Instant::now(), resumed);
     }
 
     // 重排只重复构建显示内容。模拟、输入和音频消费每个外层帧各一次。
@@ -297,6 +328,7 @@ impl<B: AudioBackend> eframe::App for EguiApp<B> {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if raw.viewport_id == egui::ViewportId::ROOT {
             self.repaint.begin_input();
+            self.audio_wake.observe(raw);
         }
         self.window.observe(raw);
     }
@@ -329,6 +361,10 @@ impl<B: AudioBackend> EguiApp<B> {
             }
         }
         if self.window.fatal.get().is_none() && !self.repaint.closing {
+            // 设备重试期限由后端持有，每遍按剩余时间续约，避免冻结窗口错过。
+            if let Some(due) = self.audio_wake.due {
+                ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+            }
             repaint::schedule(self.app.world(), ctx, &self.shown_title);
         }
     }
@@ -549,6 +585,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod audio_tests;
 
 #[cfg(test)]
 mod d4_tests;
