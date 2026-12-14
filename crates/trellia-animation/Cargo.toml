@@ -1,0 +1,12 @@
+[package]
+name = "trellia-animation"
+description = "Trellia 独立角色层级与单片段采样"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+
+[lints]
+workspace = true

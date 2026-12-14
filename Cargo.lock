@@ -2823,6 +2823,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellia-animation"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "trellia-assets"
 version = "0.1.0"
 dependencies = [
