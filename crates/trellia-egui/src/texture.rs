@@ -154,6 +154,7 @@ impl TexturePreflight {
 #[derive(Default)]
 pub struct TextureDiagnostics {
     active: HashMap<Handle<Image>, TextureIssue>,
+    draw: std::collections::HashSet<crate::paint::DrawError>,
 }
 
 impl TextureDiagnostics {
@@ -166,6 +167,21 @@ impl TextureDiagnostics {
     /// 活跃诊断，只供呈现与调试（UC-32）。迭代顺序不保证稳定。
     pub fn iter(&self) -> impl Iterator<Item = &TextureIssue> {
         self.active.values()
+    }
+
+    pub(crate) fn update_draw(&mut self, errors: Vec<crate::paint::DrawError>) -> usize {
+        if errors.is_empty() {
+            self.draw.clear();
+            return 0;
+        }
+        let errors: std::collections::HashSet<_> = errors.into_iter().collect();
+        let mut count = 0;
+        for (seq, image, reason) in errors.difference(&self.draw) {
+            log::warn!("绘制命令 #{seq} {image:?} 无效，{reason}");
+            count += 1;
+        }
+        self.draw = errors;
+        count
     }
 
     pub(crate) fn update(&mut self, issues: HashMap<Handle<Image>, TextureIssue>) -> usize {

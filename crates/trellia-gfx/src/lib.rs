@@ -19,7 +19,7 @@ mod viewport;
 
 pub use anim::{AnimationClip, AnimationEvent, AnimationFrame, Animator, load_clip};
 pub use definition::{AtlasLayout, ClipTiming, read_atlas_layout, read_clip_timing};
-pub use draw::{DrawCmd, DrawCmdBuilder, DrawKind, DrawList};
+pub use draw::{AffineQuad, AffineTint, DrawCmd, DrawCmdBuilder, DrawKind, DrawList};
 pub use load::{load_atlas_into, load_clip_into};
 pub use sprite::{Atlas, AtlasFrame, Sprite, load_atlas};
 pub use types::{Color, Layer, Rect, TextAlign};

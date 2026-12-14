@@ -4,7 +4,7 @@
 
 ```rust
 use trellia_core::{App, Stage, World, Vec2};
-use trellia_gfx::{Color, DrawList, GfxPlugin, Layer, Rect};
+use trellia_gfx::{AffineQuad, Color, DrawList, GfxPlugin, Layer, Rect};
 
 fn draw_placeholder(world: &mut World) {
     let list = world.resources.expect_mut::<DrawList>();
@@ -16,6 +16,22 @@ fn draw_placeholder(world: &mut World) {
 let mut app = App::new();
 app.add_plugin(GfxPlugin::new(Vec2::new(1280.0, 720.0)))
     .add_system(Stage::Render, draw_placeholder);
+
+
+let quad = AffineQuad {
+    origin: Vec2::new(100., 60.),
+    u: Vec2::new(8., 3.),
+    v: Vec2::new(-6., 4.),
+};
+assert_eq!(quad.corners()[3], Vec2::new(102., 67.));
 ```
 
 [用法与边界](../../docs/crates/trellia-gfx.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
+
+## 仿射图片
+
+用 `list.affine(layer, root_y, image, src_px, quad, tint)` 提交一张图。像素源矩形可直接取 `AtlasFrame::src_px`。与普通精灵共用排序和连续纹理批。角色按部件遮挡顺序连续提交，所有部件共用同一层和根部纵坐标。
+
+将归一化锚点 `(x, y)` 对准关节 P，取 `origin = P - u*x - v*y`。绕中心水平镜像时原点加 u，再将 u 取反。上下镜像同理。无需翻转 UV。下游穷举匹配迁移见 [ADR-029](../../docs/decisions/ADR-029-affine-quads.md)。
+
+运行 `cargo run --release --example affine_demo`。1–4 选择变换、关节、交错和立绘，0 恢复自动切换，空格暂停或继续。追加 `-- --capture` 保存七个固定姿态至 `target/affine-demo/normal-*.ppm` 并退出。追加 `-- --capture --wide` 改用宽窗和每点两像素的 egui 缩放，输出 `wide-*.ppm`。再次运行会覆盖同名文件。

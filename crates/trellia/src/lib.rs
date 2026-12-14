@@ -48,8 +48,8 @@ pub mod prelude {
     #[cfg(feature = "devtools")]
     pub use trellia_devtools::{DebugDraw, DevtoolsPlugin};
     pub use trellia_gfx::{
-        AnimationClip, AnimationEvent, Animator, Atlas, Color, DrawCmd, DrawKind, DrawList,
-        GfxPlugin, Layer, Rect, Sprite, TextAlign, Viewport, load_atlas, load_atlas_into,
+        AffineQuad, AnimationClip, AnimationEvent, Animator, Atlas, Color, DrawCmd, DrawKind,
+        DrawList, GfxPlugin, Layer, Rect, Sprite, TextAlign, Viewport, load_atlas, load_atlas_into,
         load_clip, load_clip_into,
     };
     pub use trellia_headless::{HeadlessRunner, Snapshot};
