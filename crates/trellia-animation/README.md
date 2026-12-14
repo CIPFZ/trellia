@@ -23,3 +23,11 @@ assert_eq!(pose.parts()[0].attachment, 3);
 - 预览用 `Character::sample`，静默定位用 `Player::seek`。只有 `advance` 交付本次通知，超预算可拆分重试。溢出时应检查轮次或变速分母。
 - `set_attachment` 与 `set_order` 只覆盖当前实例，传入 `None` 恢复轨道。拾取从末尾反查，`Part::pick` 返回未裁剪原图坐标，不检测像素透明度。
 - 依次将附件标识解析为图片和保留区域源矩形，全部部件使用同一根深度。
+
+## 双实例演示
+
+在仓库根目录运行 `cargo run --release -p sprites --example character_demo`。
+按 1 或 2 选择实例，空格暂停或继续，左右键静默跳转 15 格，0 重启，6 切换方向。
+3 在握拳、张手、轨道控制间切换，4 镜像，5 切换手臂遮挡。
+下方显示时刻、轮次和最近 12 个标记。A、B、C 分别位于第 0、15、45 格，只作记录。
+命令末尾加 `-- --capture` 可在 `target/character-demo/` 保存三张固定姿态的原生 PPM 截图并退出。

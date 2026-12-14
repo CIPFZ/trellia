@@ -11,6 +11,7 @@ publish = false
 # 内部 crate
 trellia = { path = "crates/trellia", default-features = false }
 trellia-core = { path = "crates/trellia-core" }
+trellia-animation = { path = "crates/trellia-animation" }
 trellia-assets = { path = "crates/trellia-assets" }
 trellia-gfx = { path = "crates/trellia-gfx" }
 trellia-audio = { path = "crates/trellia-audio" }

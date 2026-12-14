@@ -2572,6 +2572,7 @@ name = "sprites"
 version = "0.1.0"
 dependencies = [
  "trellia",
+ "trellia-animation",
 ]
 
 [[package]]
