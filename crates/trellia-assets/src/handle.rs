@@ -1,12 +1,10 @@
 //! 资产句柄与容器（SPEC.md 5.1）。
 
-use crate::{AssetError, Image, validate_image};
 use std::any::type_name;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::sync::{Arc, OnceLock};
 
 /// 可存入 [`Assets`] 的资产类型。对应 UC-30、UC-31。
 pub trait Asset: Send + Sync + 'static {}
@@ -58,6 +56,9 @@ impl<T> fmt::Debug for Handle<T> {
         write!(f, "Handle<{}>({})", type_name::<T>(), self.id)
     }
 }
+
+use crate::{AssetError, Image, validate_image};
+use std::sync::{Arc, OnceLock};
 
 /// 同一类型资产的容器，作为独立 `Resource` 存入 `World.resources`。对应 UC-30、UC-31。
 ///
