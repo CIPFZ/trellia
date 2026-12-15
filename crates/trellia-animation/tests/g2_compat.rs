@@ -336,5 +336,10 @@ fn g2_outputs_are_bit_identical() {
     assert_eq!((log.len(), fnv(&log)), EXPECTED, "G2 旧入口输出发生变化");
 }
 
-/// 在 G2 原实现（812fbc9 的 trellia-animation）上生成。
-const EXPECTED: (usize, u64) = (45593, 10854451317678546168);
+/// 均在 G2 原实现（812fbc9 的 trellia-animation）上生成。优化级别改变浮点代码生成，
+/// 原实现在 Debug 与 Release 下的位模式本就不同，故两种构建各锁一份。
+const EXPECTED: (usize, u64) = if cfg!(debug_assertions) {
+    (45593, 10854451317678546168)
+} else {
+    (45593, 4355956614623034463)
+};
