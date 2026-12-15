@@ -15,6 +15,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// 小狐狸目录的完整副本。
+#[cfg(feature = "window")]
 fn fox_copy(name: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox");
     let dir = scratch(name).join("fox");

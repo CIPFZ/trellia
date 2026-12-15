@@ -39,21 +39,25 @@ impl Options {
     /// 解析 `--font`、`--capture`、`--log`。
     ///
     /// # Errors
-    /// 未知参数或缺少值。
+    /// 未知参数、重复参数或缺少值。
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut o = Self::default();
         let mut it = args.iter();
         while let Some(flag) = it.next() {
+            let slot = match flag.as_str() {
+                "--font" => &mut o.font,
+                "--capture" => &mut o.capture,
+                "--log" => &mut o.log,
+                _ => return Err(format!("未知参数 {flag}")),
+            };
+            if slot.is_some() {
+                return Err(format!("{flag} 重复"));
+            }
             let value = it
                 .next()
-                .map(PathBuf::from)
-                .ok_or(format!("{flag} 缺少参数"))?;
-            match flag.as_str() {
-                "--font" => o.font = Some(value),
-                "--capture" => o.capture = Some(value),
-                "--log" => o.log = Some(value),
-                _ => return Err(format!("未知参数 {flag}")),
-            }
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| format!("{flag} 缺少参数"))?;
+            *slot = Some(PathBuf::from(value));
         }
         Ok(o)
     }

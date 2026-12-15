@@ -17,11 +17,19 @@ const USAGE: &str = "用法：
 /// 取出 `--budget`，其余参数原样返回。
 fn budget(args: &mut Vec<String>) -> Result<Budget, String> {
     let mut b = Budget::default();
-    while let Some(i) = args.iter().position(|a| a == "--budget") {
+    if let Some(i) = args.iter().position(|a| a == "--budget") {
+        if args[i + 1..].iter().any(|a| a == "--budget") {
+            return Err("--budget 重复，请用逗号分隔各项".into());
+        }
+        let mut seen = Vec::new();
         let value = args.get(i + 1).cloned().ok_or("--budget 缺少参数")?;
         args.drain(i..=i + 1);
         for item in value.split(',') {
             let (k, v) = item.split_once('=').ok_or(format!("{item} 应为 项=值"))?;
+            if seen.contains(&k) {
+                return Err(format!("--budget 预算项 {k} 重复"));
+            }
+            seen.push(k);
             let n: u64 = v.parse().map_err(|e| format!("{item}：{e}"))?;
             let small = || u32::try_from(n).map_err(|e| format!("{item}：{e}"));
             match k {
@@ -41,7 +49,7 @@ fn run(mut args: Vec<String>) -> Result<(), (u8, String)> {
     let usage = |m: String| (2, format!("{m}\n{USAGE}"));
     let budget = budget(&mut args).map_err(usage)?;
     let (mode, dir) = match args.as_slice() {
-        [m, d, ..] => (m.clone(), d.clone()),
+        [m, d, ..] if !d.is_empty() && !d.starts_with("--") => (m.clone(), d.clone()),
         _ => return Err(usage("缺少模式或目录".into())),
     };
     let rest = &args[2..];
@@ -62,28 +70,16 @@ fn run(mut args: Vec<String>) -> Result<(), (u8, String)> {
                 println!("{line}");
             }
         }
-        "play" => play(load, rest).map_err(|e| (1, e))?,
+        #[cfg(feature = "window")]
+        "play" => {
+            let options = character_player::window::Options::parse(rest).map_err(usage)?;
+            character_player::window::play(load()?, options).map_err(|e| (1, e))?;
+        }
+        #[cfg(not(feature = "window"))]
+        "play" => return Err((1, "此构建未启用 window 功能，只支持 check 与 replay".into())),
         _ => return Err(usage(format!("未知模式 {mode}"))),
     }
     Ok(())
-}
-
-#[cfg(feature = "window")]
-fn play(
-    load: impl FnOnce() -> Result<character_player::Package, (u8, String)>,
-    rest: &[String],
-) -> Result<(), String> {
-    let options = character_player::window::Options::parse(rest)?;
-    let pkg = load().map_err(|e| e.1)?;
-    character_player::window::play(pkg, options)
-}
-
-#[cfg(not(feature = "window"))]
-fn play(
-    _: impl FnOnce() -> Result<character_player::Package, (u8, String)>,
-    _: &[String],
-) -> Result<(), String> {
-    Err("此构建未启用 window 功能，只支持 check 与 replay".into())
 }
 
 fn main() -> ExitCode {

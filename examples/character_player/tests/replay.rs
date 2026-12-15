@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use character_player::{Action, Budget, Package, Samples, Script, open, pick, replay};
-use trellia_animation::{Affine2, Performer, Phase, Vec2};
+use trellia_animation::{Affine2, Performer, Vec2};
 
 fn fox_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox")
@@ -373,6 +373,7 @@ mod window {
     use character_player::window::{Options, Show, app};
     use trellia::egui::{self, Event, Modifiers, PointerButton, Pos2};
     use trellia::prelude::{HeadlessRunner, Key};
+    use trellia_animation::Phase;
 
     fn show(r: &mut HeadlessRunner) -> &mut Show {
         r.app_mut().world_mut().resources.expect_mut::<Show>()

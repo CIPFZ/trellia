@@ -98,10 +98,17 @@ pub struct Script {
     /// 采样点。
     pub samples: Samples,
 }
+// 离线回放返回完整记录。预先限制步长表和推进次数，记录按实际容量计费。
+const MAX_FRAMES: usize = 1_000_000;
+const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
 impl Script {
-    /// 一秒内固定频率的帧增量，余量逐帧累计，总和恰为一秒。频率为零时为空，由 [Self::validate] 拒绝。
+    /// 一秒内固定频率的帧增量，余量逐帧累计，总和恰为一秒。频率不在 1～1,000,000 Hz 时为空，由 [Self::validate] 拒绝。
     #[must_use]
     pub fn hz(hz: u64) -> Vec<u64> {
+        if hz == 0 || hz > MAX_FRAMES as u64 {
+            return Vec::new();
+        }
         let per = u64::from(trellia_animation::UNITS_PER_SECOND);
         (1..=hz)
             .map(|k| per * k / hz - per * (k - 1) / hz)
@@ -116,60 +123,90 @@ impl Script {
         let mut steps = None;
         let mut until = None;
         let mut ops = Vec::new();
-        let mut samples = Samples::All;
+        let mut samples = None;
         let mut it = args.iter();
-        let num = |v: &str| v.parse::<u64>().map_err(|e| format!("{v}：{e}"));
-        let list = |v: &str| v.split(',').map(num).collect::<Result<Vec<_>, _>>();
         while let Some(flag) = it.next() {
-            let mut value = || it.next().cloned().ok_or(format!("{flag} 缺少参数"));
             match flag.as_str() {
-                "--until" => until = Some(num(&value()?)?),
-                "--step" => steps = Some(vec![num(&value()?)?]),
-                "--steps" => steps = Some(list(&value()?)?),
-                "--hz" => steps = Some(Self::hz(num(&value()?)?)),
+                "--until" if until.is_some() => return Err(format!("{flag} 重复")),
+                "--sample" if samples.is_some() => return Err(format!("{flag} 重复")),
+                "--step" | "--steps" | "--hz" if steps.is_some() => {
+                    return Err(format!(
+                        "{flag} 重复或冲突，--step、--steps、--hz 只能指定一项"
+                    ));
+                }
+                _ => {}
+            }
+            let v = it
+                .next()
+                .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| format!("{flag} 缺少参数"))?;
+            let num = |v: &str| v.parse::<u64>().map_err(|e| format!("{flag} {v}：{e}"));
+            let list = || v.split(',').map(num).collect::<Result<Vec<_>, _>>();
+            match flag.as_str() {
+                "--until" => until = Some(num(v)?),
+                "--step" => steps = Some(vec![num(v)?]),
+                "--steps" => steps = Some(list()?),
+                "--hz" => steps = Some(Self::hz(num(v)?)),
                 "--op" => {
-                    let v = value()?;
-                    let (at, action) = v.split_once(':').ok_or(format!("{v} 应为 时刻:控制"))?;
-                    ops.push((num(at)?, Action::parse(action)?));
+                    let (at, action) = v
+                        .split_once(':')
+                        .ok_or_else(|| format!("--op {v} 应为 时刻:控制"))?;
+                    ops.push((
+                        num(at)?,
+                        Action::parse(action).map_err(|e| format!("--op {v}：{e}"))?,
+                    ));
                 }
                 "--sample" => {
-                    let v = value()?;
-                    samples = if v == "all" {
+                    samples = Some(if v == "all" {
                         Samples::All
                     } else {
-                        Samples::At(list(&v)?)
-                    };
+                        Samples::At(list()?)
+                    });
                 }
                 _ => return Err(format!("未知参数 {flag}")),
             }
         }
-        ops.sort_by_key(|o| o.0);
         let script = Self {
             steps: steps.unwrap_or_else(|| vec![120]),
             until: until.ok_or("缺少 --until")?,
             ops,
-            samples,
+            samples: samples.unwrap_or(Samples::All),
         };
         script.validate()?;
         Ok(script)
     }
 
-    /// 命令行与 [replay] 共用的校验：帧增量非空且至少一个为正，控制按时刻排列。
+    /// 命令行与 [replay] 共用的校验：帧增量非空且至少一个为正，控制按时刻排列，最多推进一百万帧。
     ///
     /// # Errors
     /// 违反上述任一条。
     pub fn validate(&self) -> Result<(), String> {
         if self.steps.is_empty() {
-            return Err("帧增量为空（频率为零？）".into());
+            return Err("帧增量为空（--hz 范围为 1～1000000）".into());
         }
         if !self.steps.iter().any(|&s| s > 0) {
-            return Err("帧增量至少要有一个为正".into());
+            return Err("--step 或 --steps 的帧增量至少要有一个为正".into());
         }
         if let Some(w) = self.ops.windows(2).find(|w| w[1].0 < w[0].0) {
             return Err(format!(
                 "控制时刻 {} 排在 {} 之后，应按时刻排列",
                 w[1].0, w[0].0
             ));
+        }
+        if let Some(&(at, _)) = self.ops.last()
+            && at > self.until
+        {
+            return Err(format!("--op 控制时刻 {at} 晚于终点 {}", self.until));
+        }
+        // 只算预算内可到达的最大时刻。末步可以截短，超过 u64 的部分不影响判断。
+        let span = |steps: &[u64]| steps.iter().copied().fold(0u64, u64::saturating_add);
+        let cycles = MAX_FRAMES / self.steps.len();
+        let tail = &self.steps[..MAX_FRAMES % self.steps.len()];
+        let limit = span(&self.steps)
+            .saturating_mul(cycles as u64)
+            .saturating_add(span(tail));
+        if self.until > limit {
+            return Err(format!("--until {} 需要超过 {MAX_FRAMES} 帧", self.until));
         }
         Ok(())
     }
@@ -235,7 +272,7 @@ fn sample(p: &Performer, pkg: &Package, t: u64) -> Result<String, String> {
 /// 按脚本回放，返回逐行记录。每帧在候选状态上求姿态，成功才提交并交付通知。
 ///
 /// # Errors
-/// 脚本未通过 [Script::validate]、角色没有交互预设、控制无效、推进或姿态失败、采样点未落在帧边界。
+/// 脚本未通过 [Script::validate]、角色没有交互预设、控制无效、推进或姿态失败、采样点未落在帧边界或记录超过 64 MiB。
 pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
     script.validate()?;
     let mut p = Performer::new(pkg.character.clone(), INSTANCE).map_err(|e| e.to_string())?;
@@ -249,17 +286,29 @@ pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
             control: action.control(pkg)?,
         });
     }
-    let wanted = |t: u64| match &script.samples {
-        Samples::All => true,
-        Samples::At(list) => list.contains(&t),
+    let mut remaining = match &script.samples {
+        Samples::All => None,
+        Samples::At(list) => Some(
+            list.iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+        ),
     };
-    let mut lines = vec![format!(
+    let mut lines = Vec::new();
+    let mut available = MAX_RECORD_BYTES;
+    let mut record = |line: String| -> Result<(), String> {
+        available = available
+            .checked_sub(line.capacity() + size_of::<String>())
+            .ok_or("回放记录超过 64 MiB，请减少采样点或缩短回放")?;
+        lines.push(line);
+        Ok(())
+    };
+    record(format!(
         "# 角色 {} {} 实例 {INSTANCE} 终点 {}",
         pkg.character.id(),
         pkg.name,
         script.until
-    )];
-    let mut hit = Vec::new();
+    ))?;
     let (mut t, mut sent, mut frame) = (0u64, 0usize, 0usize);
     let mut first = true;
     let (mut cues, mut completes) = (0usize, 0usize);
@@ -279,12 +328,11 @@ pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
         let out = p
             .advance_with_pose(dt, batch, Affine2::IDENTITY)
             .map_err(|e| format!("t={end} 推进失败：{e}"))?;
-        for ack in out.acks {
-            let op = &batch[batch.iter().position(|o| o.seq == ack.seq).unwrap_or(0)];
-            lines.push(format!(
+        for (ack, op) in out.acks.iter().zip(batch) {
+            record(format!(
                 "t={end} 操作 {}@{} {:?} → {:?}",
                 ack.seq, op.at, op.control, ack.verdict
-            ));
+            ))?;
         }
         for c in out.cues {
             let layer = match c.layer {
@@ -302,7 +350,7 @@ pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
                     "完成".to_owned()
                 }
             };
-            lines.push(format!(
+            record(format!(
                 "t={} 提示 {layer} 代次={} 动作={} 轮次={} 时刻={} {}",
                 c.time,
                 c.generation,
@@ -310,28 +358,22 @@ pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
                 c.cycle,
                 c.at,
                 what.trim_end()
-            ));
+            ))?;
         }
         t = end;
-        if (first || dt > 0) && wanted(t) && hit.last() != Some(&t) {
-            hit.push(t);
-            lines.push(sample(&p, pkg, t)?);
+        if (first || dt > 0) && remaining.as_mut().is_none_or(|set| set.remove(&t)) {
+            record(sample(&p, pkg, t)?)?;
         }
         first = false;
         if t >= script.until {
             break;
         }
     }
-    if sent < ops.len() {
-        return Err(format!("控制 {} 晚于终点 {}", ops[sent].seq, script.until));
-    }
-    if let Samples::At(list) = &script.samples
-        && let Some(miss) = list.iter().find(|t| !hit.contains(t))
-    {
+    if let Some(miss) = remaining.as_ref().and_then(|set| set.first()) {
         return Err(format!("采样时刻 {miss} 未落在帧边界"));
     }
-    lines.push(format!(
+    record(format!(
         "# 结束 t={t} 帧 {frame} 标记 {cues} 完成 {completes}"
-    ));
+    ))?;
     Ok(lines)
 }
