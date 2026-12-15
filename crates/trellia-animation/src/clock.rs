@@ -1,5 +1,6 @@
 //! F5：精确有理余量与有界的未回绕区间查询。
-use crate::{Affine2, Character, Error, MAX_NOTICES, Pose};
+use crate::character::Local;
+use crate::{Affine2, Character, Error, MAX_NOTICES, Marker, Pose};
 use std::sync::Arc;
 
 /// 演出通知，不参与固定步规则（F5）。
@@ -24,14 +25,19 @@ pub struct Notice {
 }
 
 #[derive(Clone, Copy)]
-struct Fraction {
+pub(crate) struct Fraction {
     num: u64,
     den: u64,
 }
 impl Fraction {
-    const ZERO: Self = Self { num: 0, den: 1 };
+    pub(crate) const ZERO: Self = Self { num: 0, den: 1 };
     // 先拆出整部，再以 u128 计算不超过 96 位的公分母。
-    fn shift(self, dt: u64, speed: (u32, u32), reverse: bool) -> Result<(i128, Self), Error> {
+    pub(crate) fn shift(
+        self,
+        dt: u64,
+        speed: (u32, u32),
+        reverse: bool,
+    ) -> Result<(i128, Self), Error> {
         let scale = u128::from(speed.1);
         let delta = u128::from(dt) * u128::from(speed.0);
         let whole = (delta / scale) as i128;
@@ -65,9 +71,16 @@ impl Fraction {
     }
 }
 
+/// 标记在未回绕时间上的序号：此前（含 t）共有多少条标记（ADR-030）。
+pub(crate) fn rank(markers: &[Marker], round: i64, t: u32) -> i128 {
+    i128::from(round) * markers.len() as i128 + markers.partition_point(|m| m.at <= t) as i128
+}
+
 /// 单片段播放实例。共享只读定义，独占时钟、姿态和交付缓冲（ADR-030）。
 pub struct Player {
     character: Arc<Character>,
+    clip: usize,
+    local: Local,
     position: u32,
     cycle: i64,
     speed: (u32, u32),
@@ -84,12 +97,25 @@ pub struct Player {
     pub reverse: bool,
 }
 impl Player {
-    /// 从零开始正播，默认一倍速（F5）。
+    /// 从零开始正播默认片段，默认一倍速（F5）。
     #[must_use]
     pub fn new(character: Arc<Character>) -> Self {
+        let clip = character.default;
+        Self::at_clip(character, clip)
+    }
+    /// 播放同一角色的指定片段，语义与 [Self::new] 相同（ADR-035）。
+    /// # Errors
+    /// 角色没有该片段时返回错误。
+    pub fn with_clip(character: Arc<Character>, clip: u32) -> Result<Self, Error> {
+        let clip = character.clip_index(clip)?;
+        Ok(Self::at_clip(character, clip))
+    }
+    fn at_clip(character: Arc<Character>, clip: usize) -> Self {
         Self {
             overrides: vec![None; character.slots.len()],
             character,
+            clip,
+            local: Local::default(),
             position: 0,
             cycle: 0,
             speed: (1, 1),
@@ -127,7 +153,7 @@ impl Player {
     /// # Errors
     /// 位置大于时长时保持原状态。
     pub fn seek(&mut self, at: u32) -> Result<(), Error> {
-        let c = &self.character;
+        let c = &self.character.clips[self.clip];
         if at > c.duration {
             return Err(Error::Invalid(format!("定位时刻 {at} 越界")));
         }
@@ -150,12 +176,7 @@ impl Player {
     /// # Errors
     /// 未知插槽或不属于该插槽的附件不会改变已有覆盖。
     pub fn set_attachment(&mut self, slot: u32, attachment: Option<u32>) -> Result<(), Error> {
-        let i = self
-            .character
-            .slots
-            .iter()
-            .position(|s| s.id == slot)
-            .ok_or_else(|| Error::Invalid(format!("未知插槽 {slot}")))?;
+        let i = self.character.slot_index(slot)?;
         self.overrides[i] = attachment
             .map(|a| {
                 self.character.slots[i]
@@ -178,12 +199,13 @@ impl Player {
     /// # Errors
     /// 放置或合成非有限时拒绝输出。
     pub fn evaluate(&mut self, placement: Affine2) -> Result<&Pose, Error> {
-        self.character.evaluate(
+        self.character.sample_with(
+            self.clip,
             self.position,
             placement,
             &mut self.pose,
-            &self.overrides,
-            self.order.as_deref(),
+            &mut self.local,
+            (&self.overrides, self.order.as_deref()),
         )?;
         Ok(&self.pose)
     }
@@ -195,7 +217,7 @@ impl Player {
         if self.paused || dt == 0 || self.speed.0 == 0 {
             return Ok(&[]);
         }
-        let c = &self.character;
+        let c = &self.character.clips[self.clip];
         let d = i128::from(c.duration);
         let (delta, mut frac) = self.remainder.shift(dt, self.speed, self.reverse)?;
         let start = i128::from(self.cycle) * d + i128::from(self.position);
@@ -219,15 +241,12 @@ impl Player {
         if !self.reverse {
             // 将两端映射到有序标记流中的序号，工作量只与交付条数相关。
             let n = c.markers.len() as i128;
-            let rank = |round: i64, t: u32| {
-                i128::from(round) * n + c.markers.partition_point(|m| m.at <= t) as i128
-            };
             let first = if self.initial {
                 0
             } else {
-                rank(self.cycle, self.position)
+                rank(&c.markers, self.cycle, self.position)
             };
-            let last = rank(cycle, pos);
+            let last = rank(&c.markers, cycle, pos);
             let complete = !c.looping && self.position < c.duration && pos == c.duration;
             if last - first + i128::from(complete) > MAX_NOTICES as i128 {
                 return Err(Error::TooManyNotices);

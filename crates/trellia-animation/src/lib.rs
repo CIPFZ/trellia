@@ -1,16 +1,20 @@
-//! ADR-030（G2）：角色内部关节、附件采样与演出时钟。
-//! 只处理数学和时间，不读设备、资产、系统时钟或模拟事件。
+//! ADR-030（G2）、ADR-035（G3）：角色内部关节、附件采样、演出时钟与双层交互。
+//! 只处理数学和时间，不读设备、文件、图像、系统时钟或模拟事件。
 #![forbid(unsafe_code)]
 
+mod character;
 mod clock;
 mod definition;
+mod model;
+mod performer;
 mod pose;
 
+pub use character::{Character, ClipInfo};
 pub use clock::{Event, Notice, Player};
-pub use definition::{
-    Attachment, Character, Curve, Definition, Joint, Key, Marker, Slot, Step, Transform,
-};
+pub use definition::{Attachment, Curve, Definition, Joint, Key, Marker, Slot, Step, Transform};
 pub use glam::{Affine2, Vec2};
+pub use model::{Clip, Interaction, Model, Property, Response, Track};
+pub use performer::{Ack, Advance, Control, Cue, Layer, Op, Performer, Phase, Status, Verdict};
 pub use pose::{Part, Pose};
 
 /// 每秒整数时间单位数（F5）。
