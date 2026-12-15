@@ -35,3 +35,5 @@ assert_eq!(quad.corners()[3], Vec2::new(102., 67.));
 将归一化锚点 `(x, y)` 对准关节 P，取 `origin = P - u*x - v*y`。绕中心水平镜像时原点加 u，再将 u 取反。上下镜像同理。无需翻转 UV。下游穷举匹配迁移见 [ADR-029](../../docs/decisions/ADR-029-affine-quads.md)。
 
 运行 `cargo run --release --example affine_demo`。1–4 选择变换、关节、交错和立绘，0 恢复自动切换，空格暂停或继续。追加 `-- --capture` 保存七个固定姿态至 `target/affine-demo/normal-*.ppm` 并退出。追加 `-- --capture --wide` 改用宽窗和每点两像素的 egui 缩放，输出 `wide-*.ppm`。再次运行会覆盖同名文件。
+
+同层同深度按提交顺序绘制，重复读取及追加命令仍保序。列表连续低占用时会归还大帧多占的容量，详见 [ADR-032](../../docs/decisions/ADR-032-draw-and-image-lifetime.md)。
