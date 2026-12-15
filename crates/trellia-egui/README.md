@@ -17,3 +17,5 @@ fn main() -> anyhow::Result<()> {
 ```
 
 [用法与边界](../../docs/crates/trellia-egui.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
+
+同一窗口切换图片表或显式替换图片时，按来源和版本重新请求变化的纹理。图像有效性仍逐遍检查。参见 [ADR-032](../../docs/decisions/ADR-032-draw-and-image-lifetime.md)。

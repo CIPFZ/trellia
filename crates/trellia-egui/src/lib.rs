@@ -601,3 +601,6 @@ mod e4_tests;
 
 #[cfg(test)]
 mod affine_tests;
+
+#[cfg(test)]
+mod p2_tests;

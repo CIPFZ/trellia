@@ -4,7 +4,7 @@ use crate::{TextureIssue, TextureLimits, TextureStage};
 use std::collections::HashMap;
 
 use egui::{Color32, Mesh, Painter, Pos2, Stroke, StrokeKind, TextureHandle};
-use trellia_assets::{Assets, Handle, Image};
+use trellia_assets::{Assets, Handle, Image, ImageVersion};
 use trellia_gfx::{Color, DrawCmd, DrawKind, Rect, TextAlign, Viewport};
 
 /// 线性 `Color` → egui 显示用 sRGB `Color32`（ADR-004）。
@@ -39,6 +39,7 @@ type Key = Handle<Image>;
 
 pub(crate) struct Requested {
     pub texture: TextureHandle,
+    version: ImageVersion,
     // 后端独占此句柄，尺寸只随整张纹理的重新请求而更新。
     size: [usize; 2],
     checked_pass: u64,
@@ -122,8 +123,11 @@ impl TextureCache {
                 }
             };
             let size = [img.width as usize, img.height as usize];
+            let Some(version) = images.and_then(|table| table.image_version(key)) else {
+                unreachable!("本遍已校验同一张只读图片表");
+            };
             if let Entry::Occupied(mut current) = entry {
-                if current.get().size == size {
+                if current.get().size == size && &current.get().version == version {
                     current.get_mut().checked_pass = self.pass;
                     if let Some(slot) = slots.next() {
                         *slot = Some((key, current.get().binding()));
@@ -139,6 +143,7 @@ impl TextureCache {
                 key,
                 Requested {
                     texture,
+                    version: version.clone(),
                     size,
                     checked_pass: self.pass,
                 },
