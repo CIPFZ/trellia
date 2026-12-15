@@ -5,6 +5,7 @@
 | 文件 | 内容 | 来源 | 许可证 |
 |---|---|---|---|
 | `affine_demo` 内存图集 | 320 × 64，机器人头、躯干、臂、手、徽章 | 原创，由 `examples/sprites/src/affine_demo/art.rs` 运行时生成 | CC0 1.0 |
+| `character_demo` 内存图集 | 320 × 64，机器人和两种手型 | 复用上行原创图集，`examples/sprites/src/character_demo/rig.rs` 用原创握拳图替换徽章 | CC0 1.0 |
 | `placeholder_8x8.png` | 8 × 8 品红 / 黑棋盘格 | 原创，由 `scripts/gen_demo_assets.py` 生成 | CC0 1.0 |
 | `walker.png` | 128 × 192，4 帧 64 × 96 几何人形（方块 + 圆） | 原创，由 `scripts/gen_demo_assets.py` 生成 | CC0 1.0 |
 | `walker.atlas.ron` | 行者图集元数据 | 原创 | CC0 1.0 |

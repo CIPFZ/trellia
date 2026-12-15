@@ -27,6 +27,7 @@ BACKENDS = {"trellia-egui", "trellia-headless"}
 
 # crate -> (允许的依赖集合, 规则说明)
 ALLOWED = {
+    "trellia-animation": ({"glam"}, "ADR-030"),
     # R1：core 只允许 hecs / glam / rand / rand_pcg / serde / log / thiserror
     "trellia-core": ({"hecs", "glam", "rand", "rand_pcg", "serde", "log", "thiserror"}, "R1"),
     # R2 + R3：assets 只依赖 core；image 仅用于解码
@@ -46,7 +47,7 @@ ALLOWED = {
     "trellia": (FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow"}, "ADR-002"),
 }
 # examples/* 下的示例：任意 trellia crate + 通用依赖 + egui / anyhow / env_logger（不允许 eframe / rodio / image）
-EXAMPLE_ALLOWED = ({"trellia"} | FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow", "env_logger"}, "ADR-002")
+EXAMPLE_ALLOWED = ({"trellia", "trellia-animation"} | FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow", "env_logger"}, "ADR-002")
 
 with open(sys.argv[1], encoding="utf-8") as f:
     meta = json.load(f)
