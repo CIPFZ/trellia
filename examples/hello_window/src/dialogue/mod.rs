@@ -37,6 +37,18 @@ pub const COUNTER_RECT: Rect = Rect {
     max: Vec2::new(1200.0, 400.0),
 };
 
+/// 对话期间的键盘归属，由宿主决定，与模拟暂停、阅读时钟相互独立（ADR-031 第 9 条）。
+/// 对应 UC-40～42。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyboardPolicy {
+    /// 视觉小说式：没有其他控件持有焦点时，对话框收回键盘，回车、空格总归对话。
+    #[default]
+    Exclusive,
+    /// 非阻塞对白：对话框不主动取得键盘，按键照常交给游戏；只有模态历史打开期间临时持有。
+    /// 对话用鼠标推进。
+    Shared,
+}
+
 /// 示例配置。对应 UC-11、UC-25。
 #[derive(Clone, Debug)]
 pub struct DialogueConfig {
@@ -44,6 +56,8 @@ pub struct DialogueConfig {
     pub font: Option<BodyFont>,
     /// 阅读时冻结模拟并允许窗口静止等待（ADR-025 `WhenFrozen`）。
     pub freeze: bool,
+    /// 键盘归属。
+    pub keyboard: KeyboardPolicy,
 }
 
 impl Default for DialogueConfig {
@@ -51,6 +65,7 @@ impl Default for DialogueConfig {
         Self {
             font: None,
             freeze: true,
+            keyboard: KeyboardPolicy::Exclusive,
         }
     }
 }
@@ -70,6 +85,17 @@ pub struct Field {
     pub presses: u32,
     /// 已执行的固定步数。
     pub ticks: u64,
+    /// 游戏收到的键盘按下次数。
+    pub keys: u32,
+}
+
+/// 故事进度：走过的对白与已到达的结局，供原生验收脚本核对（UC-40）。
+pub fn progress(world: &World) -> (Vec<&'static str>, Option<&'static str>) {
+    world
+        .resources
+        .get::<Story>()
+        .map(|s| (s.path.clone(), s.ending()))
+        .unwrap_or_default()
 }
 
 struct FieldScene;
@@ -82,12 +108,15 @@ impl Scene for FieldScene {
         world.resources.expect_mut::<Field>().ticks += 1;
     }
     fn update(&mut self, world: &mut World) {
-        let presses: Vec<Vec2> = world
-            .resources
-            .expect::<Input>()
-            .presses(MouseButton::Left)
-            .collect();
+        let input = world.resources.expect::<Input>();
+        let presses: Vec<Vec2> = input.presses(MouseButton::Left).collect();
+        let keys = input
+            .events()
+            .iter()
+            .filter(|e| matches!(e, GameInputEvent::KeyPressed(_)))
+            .count() as u32;
         let field = world.resources.expect_mut::<Field>();
+        field.keys += keys;
         for p in presses {
             field.presses += 1;
             if COUNTER_RECT.contains(p) {
@@ -115,7 +144,7 @@ impl Scene for FieldScene {
         list.text_aligned(
             Layer::OVERLAY,
             Vec2::new(640.0, 260.0),
-            format!("模拟步 {}", field.ticks),
+            format!("模拟步 {} · 游戏按键 {}", field.ticks, field.keys),
             22.0,
             Color::from_hex(0xA0_B4C8),
             TextAlign::Center,
@@ -165,7 +194,11 @@ pub fn build_app(config: DialogueConfig) -> App {
         .insert_resource(Field::default())
         .insert_resource(Story::new())
         .insert_resource(Mailbox::default())
-        .insert_resource(DialogueUi::new(config.font, Settings::default()));
+        .insert_resource(DialogueUi::new(
+            config.font,
+            Settings::default(),
+            config.keyboard,
+        ));
     if config.freeze {
         app.insert_resource(RepaintPolicy::WhenFrozen);
     }

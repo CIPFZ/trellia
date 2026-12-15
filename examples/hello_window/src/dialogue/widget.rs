@@ -11,13 +11,14 @@ use trellia::egui::{
 };
 use trellia::prelude::{SimulationControl, Viewport, World};
 
+use super::KeyboardPolicy;
 use super::font::{BODY_FAMILY, BodyFont, definitions};
 use super::layout::Layout;
 use super::reader::{Delivery, Intent, Phase, Prefs, Reader};
 use super::shaping::{self, Key as LayoutKey, LayoutCache, Style, line_job, truncated};
 use super::story::{Entry, Story};
 
-const PANEL_ID: &str = "trellia-dialogue-panel";
+pub(super) const PANEL_ID: &str = "trellia-dialogue-panel";
 const HISTORY_CACHE_BYTES: usize = 256 * 1024;
 const DIALOGUE_CACHE_BYTES: usize = 64 * 1024;
 
@@ -111,6 +112,42 @@ pub(crate) struct UiStats {
     pub interrupts: u32,
 }
 
+/// 帧末焦点保持：所有控件都处理完之后运行。
+///
+/// - 没有任何控件持有键盘焦点且策略要求时，把焦点交给面板。下一帧开头 `EguiInput`
+///   的键盘分流因此能看到它，编辑框等交出焦点的那一帧之后不会有按键漏给游戏。
+/// - 面板持有焦点时在这里锁定 Tab、方向键和 Esc，由面板自己处理。egui 在一遍之中
+///   重建焦点控件（再次请求焦点、辅助功能请求等）会清空锁定，帧末设置不受绘制顺序影响。
+#[derive(Default)]
+struct KeepFocus {
+    claim: bool,
+}
+
+impl egui::Plugin for KeepFocus {
+    fn debug_name(&self) -> &'static str {
+        "trellia-dialogue-focus"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        let claim = std::mem::take(&mut self.claim);
+        let panel = Id::new(PANEL_ID);
+        ui.memory_mut(|m| {
+            if claim && m.focused().is_none() {
+                m.request_focus(panel);
+            }
+            m.set_focus_lock_filter(
+                panel,
+                EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+    }
+}
+
 /// 长历史的可变行高索引（K3“长历史”）。
 #[derive(Default)]
 struct HistoryView {
@@ -139,6 +176,9 @@ pub(crate) struct DialogueUi {
     state_sig: (Phase, usize, u64, bool),
     consumed_frame: Option<u64>,
     want_focus: bool,
+    keyboard: KeyboardPolicy,
+    held: Vec<Key>,
+    stale: Vec<Key>,
     trunc: Option<(Arc<Galley>, usize, Arc<Galley>)>,
     history: HistoryView,
     /// 统计。
@@ -147,7 +187,11 @@ pub(crate) struct DialogueUi {
 
 impl DialogueUi {
     /// 以可选正文字体创建。
-    pub(crate) fn new(font: Option<BodyFont>, settings: Settings) -> Self {
+    pub(crate) fn new(
+        font: Option<BodyFont>,
+        settings: Settings,
+        keyboard: KeyboardPolicy,
+    ) -> Self {
         Self {
             reader: Reader::new(settings.prefs),
             settings,
@@ -164,6 +208,9 @@ impl DialogueUi {
             state_sig: (Phase::Idle, 0, 0, false),
             consumed_frame: None,
             want_focus: true,
+            keyboard,
+            held: Vec::new(),
+            stale: Vec::new(),
             trunc: None,
             history: HistoryView::default(),
             stats: UiStats::default(),
@@ -433,6 +480,35 @@ fn handle_input(
     }
     let events = ctx.input(|i| i.events.clone());
     for event in events {
+        // egui 在失焦时清空按键状态并据此改写 repeat，恢复后仍按住的键会被当作新按下。
+        // 失焦前按住、尚未看到松开的键，其后的按下都视为延续。
+        match &event {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } if ui.stale.contains(key) => {
+                ui.stats.repeats += 1;
+                continue;
+            }
+            egui::Event::Key {
+                key, pressed: true, ..
+            } if !ui.held.contains(key) => ui.held.push(*key),
+            egui::Event::Key {
+                key,
+                pressed: false,
+                ..
+            } => {
+                ui.held.retain(|k| k != key);
+                ui.stale.retain(|k| k != key);
+            }
+            egui::Event::WindowFocused(false) => {
+                for key in std::mem::take(&mut ui.held) {
+                    if !ui.stale.contains(&key) {
+                        ui.stale.push(key);
+                    }
+                }
+            }
+            _ => {}
+        }
         match event {
             egui::Event::Key {
                 repeat: true,
@@ -610,26 +686,27 @@ fn draw_panel(
             let resp = a.interact(geo.panel, panel_id, Sense::click());
             let spoken = ui.reader.line().map(|l| l.text.clone()).unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &spoken));
-            // 没有其他控件持有焦点时（首帧、点了背景之后）收回键盘：阅读期间回车、空格总归对话框。
-            if ui.want_focus || a.memory(|m| m.focused().is_none()) {
+            // 键盘归属由宿主策略决定；其他控件（设置、编辑框）持有焦点时都不抢。
+            let nobody = a.memory(|m| m.focused().is_none());
+            let history = ui.reader.history_open();
+            let keep = match ui.keyboard {
+                KeyboardPolicy::Exclusive => true,
+                KeyboardPolicy::Shared => history,
+            };
+            a.ctx().plugin_or_default::<KeepFocus>().lock().claim = keep;
+            let claim = match ui.keyboard {
+                // 首帧、点了背景之后收回键盘：阅读期间回车、空格总归对话框。
+                KeyboardPolicy::Exclusive => ui.want_focus || nobody,
+                // 非阻塞对白只在模态历史期间临时持有，返回后交还给游戏。
+                KeyboardPolicy::Shared => history && (ui.want_focus || nobody),
+            };
+            ui.want_focus = false;
+            if claim {
                 resp.request_focus();
-                ui.want_focus = false;
+            } else if ui.keyboard == KeyboardPolicy::Shared && !history && resp.has_focus() {
+                resp.surrender_focus();
             }
             let focused = resp.has_focus();
-            if focused {
-                // 面板自己处理 Tab、方向键和 Esc，egui 不再移动或撤销焦点。
-                a.memory_mut(|m| {
-                    m.set_focus_lock_filter(
-                        panel_id,
-                        EventFilter {
-                            tab: true,
-                            horizontal_arrows: true,
-                            vertical_arrows: true,
-                            escape: true,
-                        },
-                    );
-                });
-            }
             let ring = focused && ui.reader.phase() != Phase::Choice;
             painter.rect(
                 geo.panel,
@@ -1045,6 +1122,8 @@ fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context) {
             ui.reader.close_history(duration_of(ctx.input(|i| i.time)));
         } else {
             ui.reader.open_history();
+            // 历史是模态层：取回键盘以便 Esc 返回（按钮本身会拿走焦点）。
+            ui.want_focus = true;
         }
         ui.bump_generation();
     }

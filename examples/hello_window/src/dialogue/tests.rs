@@ -4,6 +4,7 @@
 //! 真实字体测试在找不到系统中文字体时提示后跳过（`TRELLIA_DIALOGUE_FONT` 可指定）。
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use trellia::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 use trellia::prelude::*;
@@ -12,7 +13,7 @@ use super::font::{BodyFont, FONT_ENV, FontSource};
 use super::reader::{Choice, Choices, Delivery, Intent, IntentKind, Phase};
 use super::story::Story;
 use super::widget::{DialogueUi, Mailbox, Target};
-use super::{DialogueConfig, Field, build_app};
+use super::{DialogueConfig, Field, KeyboardPolicy, build_app};
 
 /// 背景可点击区域中，不被设置窗口、选项和对话框遮挡的一点（逻辑坐标）。
 const BACKGROUND: Vec2 = Vec2::new(1100.0, 150.0);
@@ -23,6 +24,36 @@ struct ForceDiscard(bool);
 fn discard_hook(world: &mut World, ctx: &egui::Context) {
     if world.resources.get::<ForceDiscard>().is_some_and(|f| f.0) && ctx.current_pass_index() == 0 {
         ctx.request_discard("测试：强制多遍");
+    }
+}
+
+/// 测试用编辑控件：存在该资源时在右上角显示一个单行输入框。
+#[derive(Default)]
+struct TestEditor {
+    text: String,
+    rect: Option<egui::Rect>,
+}
+
+fn editor_hook(world: &mut World, ctx: &egui::Context) {
+    let Some(mut editor) = world.resources.remove::<TestEditor>() else {
+        return;
+    };
+    egui::Area::new(egui::Id::new("test-editor"))
+        .fixed_pos(Pos2::new(940.0, 20.0))
+        .show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut editor.text).desired_width(200.0));
+            editor.rect = Some(r.rect);
+        });
+    world.resources.insert(editor);
+}
+
+/// 测试用：存在时在对话框绘制之后的同一遍里再请求一次面板焦点（只一次）。
+/// egui 会因此重建焦点控件，面板此前设置的锁定过滤器随之清空。
+struct Refocus;
+
+fn refocus_hook(world: &mut World, ctx: &egui::Context) {
+    if world.resources.remove::<Refocus>().is_some() {
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new(super::widget::PANEL_ID)));
     }
 }
 
@@ -75,6 +106,8 @@ impl Harness {
         let mut app = build_app(config);
         app.insert_resource(ForceDiscard(false));
         trellia::scene::add_ui_hook(&mut app, discard_hook);
+        trellia::scene::add_ui_hook(&mut app, editor_hook);
+        trellia::scene::add_ui_hook(&mut app, refocus_hook);
         Self {
             run: trellia::run_headless(app),
             window,
@@ -224,12 +257,47 @@ impl Harness {
     }
 
     fn report(&self, name: &str) {
-        if let Ok(dir) = std::env::var("TRELLIA_DIALOGUE_REPORT") {
-            let path = std::path::Path::new(&dir).join(format!("{name}.log"));
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(path, &self.trace);
-        }
+        deliver_report(&format!("{name}.log"), &self.trace);
     }
+}
+
+/// 明确要求输出报告的目录（环境变量，非空才算要求）。
+const REPORT_ENV: &str = "TRELLIA_DIALOGUE_REPORT";
+
+fn report_dir() -> Option<PathBuf> {
+    std::env::var_os(REPORT_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 写入一份报告。目录创建与文件写入的失败都如实返回。
+fn write_report(dir: &Path, file: &str, content: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(file);
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
+/// 要求了报告时必须写成，否则测试失败；未要求时什么也不做。
+fn deliver_report(file: &str, content: &str) {
+    if let Some(dir) = report_dir()
+        && let Err(e) = write_report(&dir, file, content)
+    {
+        panic!(
+            "{REPORT_ENV} 要求的报告写入失败 {}: {e}",
+            dir.join(file).display()
+        );
+    }
+}
+
+/// 测试专用的临时目录（位于工作区 target 下），每个测试一个子目录。
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/k-dialogue-tests")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("创建测试目录");
+    dir
 }
 
 #[test]
@@ -386,6 +454,149 @@ fn replay_page_turns_in_a_small_box() {
     h.settle();
     assert_eq!(h.phase(), Phase::Choice);
     h.report("replay_pages");
+}
+
+fn shared() -> Harness {
+    Harness::with(
+        DialogueConfig {
+            keyboard: KeyboardPolicy::Shared,
+            ..DialogueConfig::default()
+        },
+        (1280.0, 720.0),
+        1.0,
+        1.0 / 60.0,
+    )
+}
+
+#[test]
+fn exclusive_keyboard_never_reaches_the_game() {
+    let mut h = Harness::new();
+    for k in [
+        Key::Space,
+        Key::Enter,
+        Key::H,
+        Key::Escape,
+        Key::Tab,
+        Key::Enter,
+    ] {
+        h.tap(k);
+    }
+    h.read_on();
+    h.tap(Key::Enter);
+    h.settle();
+    assert_eq!(h.field().keys, 0);
+    assert!(h.ui().reader.counts.choices >= 1);
+}
+
+#[test]
+fn shared_keyboard_goes_to_game_and_pointer_drives_dialogue() {
+    let mut h = shared();
+    h.tap(Key::Enter);
+    h.tap(Key::Space);
+    assert_eq!(h.field().keys, 2, "按键交给游戏");
+    assert_eq!(h.ui().reader.counts, Default::default(), "对话不响应");
+    assert_eq!(h.phase(), Phase::Reveal);
+
+    // 鼠标推进对话；点击对话框不会把键盘拿走。
+    h.click(h.body());
+    assert_eq!(h.ui().reader.counts.completes, 1);
+    h.tap(Key::Enter);
+    assert_eq!(h.field().keys, 3);
+    assert_eq!(h.phase(), Phase::Full);
+
+    // 模态历史期间临时持有键盘：Esc 只关闭历史，游戏收不到。
+    h.click(h.rect(Target::HistoryOpen).center());
+    h.idle(1);
+    assert!(h.ui().reader.history_open());
+    h.tap(Key::Escape);
+    assert!(!h.ui().reader.history_open());
+    assert_eq!(h.field().keys, 3, "Esc 只产生一次操作");
+    // 返回后交还键盘。
+    h.idle(1);
+    h.tap(Key::Enter);
+    assert_eq!(h.field().keys, 4);
+    assert_eq!(h.phase(), Phase::Full);
+    assert_eq!(h.ui().reader.counts.advances, 0);
+}
+
+#[test]
+fn focused_editor_takes_keyboard_priority_then_returns_it() {
+    let mut h = Harness::new();
+    h.world_mut().resources.insert(TestEditor::default());
+    h.idle(2);
+    let field = h
+        .world()
+        .resources
+        .expect::<TestEditor>()
+        .rect
+        .unwrap()
+        .center();
+    h.click(field);
+    h.step(vec![
+        Event::Text("你好".into()),
+        key(Key::Enter, true, false),
+        key(Key::Enter, false, false),
+        key(Key::Space, true, false),
+        key(Key::Space, false, false),
+    ]);
+    assert_eq!(h.world().resources.expect::<TestEditor>().text, "你好");
+    assert_eq!(
+        h.ui().reader.counts,
+        Default::default(),
+        "编辑框持有焦点时对话不响应"
+    );
+    assert_eq!((h.field().keys, h.field().presses), (0, 0), "游戏也收不到");
+
+    // 单行编辑框在回车时交出焦点，帧末焦点回到对话框：之后的 Esc 既不交给游戏，也不改变对话。
+    h.tap(Key::Escape);
+    assert_eq!(h.ui().reader.counts, Default::default());
+    assert_eq!(h.field().keys, 0);
+    h.idle(1);
+    h.tap(Key::Enter);
+    assert_eq!(
+        h.ui().reader.counts.completes,
+        1,
+        "焦点回到对话框后回车只生效一次"
+    );
+    assert_eq!(h.field().keys, 0);
+}
+
+#[test]
+fn panel_keeps_navigation_keys_after_focus_is_rebuilt_mid_pass() {
+    let mut h = Harness::new();
+    h.read_on();
+    assert_eq!(h.phase(), Phase::Choice);
+    // 焦点控件在面板绘制之后被重建；帧末重新锁定，下一帧的 Tab 仍归面板，egui 不把焦点移走。
+    h.world_mut().resources.insert(Refocus);
+    h.idle(1);
+    h.tap(Key::Tab);
+    assert_eq!(h.ui().reader.focus(), 1);
+    h.tap(Key::Enter);
+    h.settle();
+    assert_eq!(h.story().path, ["S1", "S3"], "Tab 之后回车选中第二项");
+    assert_eq!(h.field().keys, 0);
+}
+
+#[test]
+fn focus_loss_and_restore_do_not_misfire() {
+    let mut h = Harness::new();
+    // 按住回车：首次按下补全本页。
+    h.step(vec![key(Key::Enter, true, false)]);
+    assert_eq!(h.ui().reader.counts.completes, 1);
+    // 失焦期间与恢复后的自动重复都不推进。
+    h.step(vec![Event::WindowFocused(false)]);
+    h.step(vec![key(Key::Enter, true, true)]);
+    h.step(vec![
+        Event::WindowFocused(true),
+        key(Key::Enter, true, true),
+    ]);
+    h.step(vec![key(Key::Enter, false, false)]);
+    let c = h.ui().reader.counts;
+    assert_eq!((c.completes, c.advances), (1, 0));
+    // 恢复后新的按下照常生效一次。
+    h.tap(Key::Enter);
+    assert_eq!(h.ui().reader.counts.advances, 1);
+    assert_eq!(h.field().keys, 0);
 }
 
 #[test]
@@ -688,19 +899,52 @@ fn settings_changes_keep_progress() {
 // ---------------------------------------------------------------------------
 // 真实字体
 
-fn real_font() -> Option<BodyFont> {
-    let Some(source) = FontSource::discover(std::env::var(FONT_ENV).ok().as_deref()) else {
-        eprintln!("跳过：未找到系统中文字体，可设置 {FONT_ENV}");
-        return None;
+/// 测试字体的选择结果。
+enum TestFont {
+    Ready(BodyFont),
+    Skip(String),
+}
+
+/// 显式指定（参数或环境变量）的字体必须可用，否则返回错误；未指定时才允许因缺少系统字体而跳过。
+fn choose_font(
+    requested: Option<FontSource>,
+    system: Option<FontSource>,
+    required: &str,
+) -> Result<TestFont, String> {
+    if let Some(source) = requested {
+        return BodyFont::load(source, required)
+            .map(TestFont::Ready)
+            .map_err(|e| format!("显式指定的字体不可用（{FONT_ENV}）：{e}"));
+    }
+    let Some(source) = system else {
+        return Ok(TestFont::Skip(format!(
+            "未找到系统中文字体，可设置 {FONT_ENV}"
+        )));
     };
+    Ok(match BodyFont::load(source, required) {
+        Ok(font) => TestFont::Ready(font),
+        Err(e) => TestFont::Skip(format!("系统字体不可用：{e}")),
+    })
+}
+
+fn required_with_sample() -> String {
     let mut required = super::required_text();
     required.push_str(SAMPLE);
-    match BodyFont::load(source, &required) {
-        Ok(font) => Some(font),
-        Err(e) => {
-            eprintln!("跳过：{e}");
+    required
+}
+
+fn real_font() -> Option<BodyFont> {
+    match choose_font(
+        FontSource::requested(None),
+        FontSource::system(),
+        &required_with_sample(),
+    ) {
+        Ok(TestFont::Ready(font)) => Some(font),
+        Ok(TestFont::Skip(why)) => {
+            eprintln!("跳过：{why}");
             None
         }
+        Err(e) => panic!("{e}"),
     }
 }
 
@@ -710,7 +954,7 @@ fn real_harness(font: &BodyFont, window: (f32, f32), ppp: f32) -> Harness {
     Harness::with(
         DialogueConfig {
             font: Some(font.clone()),
-            freeze: true,
+            ..DialogueConfig::default()
         },
         window,
         ppp,
@@ -787,10 +1031,18 @@ fn real_font_long_history_lays_out_only_the_viewport() {
 /// `TRELLIA_DIALOGUE_REPORT=target/k-dialogue cargo test --release -p hello_window perf_report -- --nocapture`
 #[test]
 fn perf_report_when_requested() {
-    let Ok(dir) = std::env::var("TRELLIA_DIALOGUE_REPORT") else {
+    if report_dir().is_none() {
         return;
+    }
+    let font = match choose_font(
+        FontSource::requested(None),
+        FontSource::system(),
+        &required_with_sample(),
+    ) {
+        Ok(TestFont::Ready(font)) => font,
+        Ok(TestFont::Skip(why)) => panic!("{REPORT_ENV} 要求性能测量，但没有可用字体：{why}"),
+        Err(e) => panic!("{e}"),
     };
-    let Some(font) = real_font() else { return };
     let mut out = String::new();
     let mut h = real_harness(&font, (1280.0, 720.0), 2.0);
     let t = std::time::Instant::now();
@@ -846,6 +1098,62 @@ fn perf_report_when_requested() {
         hs.peak_bytes
     );
     println!("{out}");
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(std::path::Path::new(&dir).join("perf.txt"), out);
+    deliver_report("perf.txt", &out);
+}
+
+#[test]
+fn explicit_font_failures_fail_instead_of_skipping() {
+    let dir = scratch("fonts");
+    let ubuntu = egui::FontDefinitions::default().font_data["Ubuntu-Light"]
+        .font
+        .to_vec();
+    let valid = dir.join("valid.ttf");
+    std::fs::write(&valid, &ubuntu).unwrap();
+    let corrupt = dir.join("corrupt.ttf");
+    std::fs::write(&corrupt, &ubuntu[..512]).unwrap();
+    let missing = dir.join("missing.ttf");
+    let at = |p: &Path| Some(FontSource::parse(&p.to_string_lossy()));
+
+    for (source, why) in [
+        (at(&missing), "不可读"),
+        (at(&corrupt), "无法解析"),
+        (at(&valid), "缺字"),
+    ] {
+        let err = choose_font(source, None, "a字").err();
+        assert!(err.is_some(), "显式字体{why}时必须失败");
+        assert!(err.unwrap().contains(FONT_ENV));
+    }
+    // 显式字体可用时不再看系统字体。
+    assert!(matches!(
+        choose_font(at(&valid), at(&missing), "a"),
+        Ok(TestFont::Ready(_))
+    ));
+    // 未指定：没有系统字体、或系统字体不可用时明确跳过。
+    assert!(matches!(
+        choose_font(None, None, "a"),
+        Ok(TestFont::Skip(_))
+    ));
+    assert!(matches!(
+        choose_font(None, at(&missing), "a"),
+        Ok(TestFont::Skip(why)) if why.contains("missing.ttf")
+    ));
+    assert!(matches!(
+        choose_font(None, at(&valid), "a"),
+        Ok(TestFont::Ready(_))
+    ));
+}
+
+#[test]
+fn report_write_errors_are_reported() {
+    let dir = scratch("reports");
+    let path = write_report(&dir.join("nested/out"), "perf.txt", "数据").expect("正常写入");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "数据");
+    // 目录位置已被普通文件占用：创建目录失败。
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "x").unwrap();
+    assert!(write_report(&blocker, "perf.txt", "数据").is_err());
+    assert!(write_report(&blocker.join("sub"), "perf.txt", "数据").is_err());
+    // 目标文件名已被目录占用：写入失败。
+    std::fs::create_dir_all(dir.join("taken/replay_main.log")).unwrap();
+    assert!(write_report(&dir.join("taken"), "replay_main.log", "轨迹").is_err());
 }

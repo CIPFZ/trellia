@@ -106,6 +106,14 @@ impl Story {
         self.lit
     }
 
+    /// 已到达的结局。
+    pub fn ending(&self) -> Option<&'static str> {
+        match self.wait {
+            Wait::End(ending) => Some(ending),
+            _ => None,
+        }
+    }
+
     /// 历史记录。
     pub fn history(&self) -> &[Entry] {
         &self.history
