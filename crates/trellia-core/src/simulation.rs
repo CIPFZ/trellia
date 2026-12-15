@@ -36,6 +36,7 @@ pub struct SimulationControl {
     pending_focus_policy: Option<bool>,
     step: bool,
     reset_clock: bool,
+    reset_applied: bool,
 }
 
 pub(crate) enum Advance {
@@ -85,6 +86,13 @@ impl SimulationControl {
         self.reset_clock = true;
     }
 
+    /// 最近一次外帧准备是否消费了时钟中断请求。模拟之外的阅读或动画时钟据此在同一外帧
+    /// 跳过普通累加（ADR-031，UC-11）。纯模拟不改变该记录。
+    #[must_use]
+    pub fn clock_reset_applied(&self) -> bool {
+        self.reset_applied
+    }
+
     /// 请求一次调试单步。合并重复请求，拒绝后也不会保留（UC-71）。
     pub fn request_step(&mut self) {
         self.step = true;
@@ -119,6 +127,7 @@ impl SimulationControl {
         }
         self.reasons.focus = self.pause_on_focus_loss && !focused;
         let reset = std::mem::take(&mut self.reset_clock);
+        self.reset_applied = reset;
         let step = std::mem::take(&mut self.step);
         if self.pause_on_focus_loss && lost_focus {
             // 即使帧末已恢复焦点，本帧也跨越了失焦区间。

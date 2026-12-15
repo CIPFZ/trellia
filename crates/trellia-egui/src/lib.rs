@@ -23,13 +23,13 @@ pub use texture::{
 };
 
 pub use audio::RodioBackend;
-pub use fonts::{CJK_FONT_NAME, font_definitions};
+pub use fonts::{CJK_FONT_NAME, FontIssue, font_definitions, inspect_font};
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 use trellia_assets::{Assets, Image};
 use trellia_audio::{AudioBackend, AudioClip, AudioQueue};
 use trellia_core::{App, Vec2};
@@ -79,8 +79,9 @@ pub struct WindowStatus {
 ///
 /// # Errors
 ///
-/// App 启动错误、缺少 `GfxPlugin`、`logical_size` 不一致、eframe 初始化失败，
-/// 或根窗口能力与必需纹理预检失败时返回错误。后两类纹理错误可下转为 [TextureIssue]。
+/// App 启动错误、缺少 `GfxPlugin`、`logical_size` 不一致、`font_path` 不可读或无法解析、
+/// eframe 初始化失败，或根窗口能力与必需纹理预检失败时返回错误。字体错误在创建窗口前返回，
+/// 可下转为 [FontIssue]；后两类纹理错误可下转为 [TextureIssue]。
 pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
@@ -115,12 +116,12 @@ pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
         ..eframe::NativeOptions::default()
     };
     options.glow_options.vsync = cfg.vsync;
-    let font = match &cfg.font_path {
-        Some(path) => {
-            Some(std::fs::read(path).map_err(|e| anyhow!("读取字体失败 {}: {e}", path.display()))?)
-        }
-        None => None,
-    };
+    // 打开窗口前读取并解析一次；未配置时不解析、不启动线程（ADR-034）。
+    let font = cfg
+        .font_path
+        .as_deref()
+        .map(fonts::load_extra)
+        .transpose()?;
     let title = cfg.title.clone();
     // run_native 返回后仍可取回首个失败，状态仅属于本次运行。
     let fatal = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -130,8 +131,8 @@ pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.add_plugin(trellia_scene::EguiInput::default());
-            if let Some(bytes) = font {
-                fonts::setup_fonts(&cc.egui_ctx, bytes);
+            if let Some(data) = font {
+                fonts::setup_fonts(&cc.egui_ctx, data);
             }
             let mut backend = EguiApp::new(app, title, &cc.egui_ctx);
             backend.window.fatal = channel;
@@ -415,6 +416,30 @@ mod tests {
         app.add_plugin(trellia_gfx::GfxPlugin::new(Vec2::new(640.0, 360.0)));
         let err = run(app, RunConfig::default()).unwrap_err();
         assert!(err.to_string().contains("logical_size"), "{err}");
+    }
+
+    #[test]
+    fn run_rejects_bad_font_before_creating_window() {
+        // 这些路径都在 run_native 之前返回；若误放行会尝试打开窗口并在测试中失败。
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/font-preflight");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("run-corrupt.ttf");
+        std::fs::write(&bad, [0u8, 1, 0, 0, 0, 4, 0, 0, 0xAB, 0xAB]).unwrap();
+        let missing = dir.join("run-missing.ttf");
+        let _ = std::fs::remove_file(&missing);
+        for (path, read) in [(bad, false), (missing, true)] {
+            let mut app = App::new();
+            app.add_plugin(trellia_gfx::GfxPlugin::new(Vec2::new(1280.0, 720.0)));
+            let cfg = RunConfig {
+                font_path: Some(path.clone()),
+                ..RunConfig::default()
+            };
+            let err = run(app, cfg).unwrap_err();
+            let issue = err.downcast_ref::<FontIssue>().expect("可下转为 FontIssue");
+            assert_eq!(matches!(issue, FontIssue::Read { .. }), read, "{issue}");
+            assert!(err.to_string().contains(&*path.to_string_lossy()), "{err}");
+        }
     }
 
     #[test]

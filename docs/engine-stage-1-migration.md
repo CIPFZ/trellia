@@ -19,6 +19,8 @@
 | [ADR-023](decisions/ADR-023-readonly-layout-and-timing.md) 只读定义 | §5、6、10 新增可选读取路径，严格加载仍有效 | gfx/tests/d6_readonly.rs、d6_boundaries.rs、egui/src/d6_tests.rs |
 | [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 等待 | §11.2 的无条件重绘改为默认持续、显式选择等待 | core/tests/e2_clock.rs、egui/src/e2_tests.rs、devtools/tests/e2_panel.rs 和 E1/E2 独立对照 |
 | [ADR-028](decisions/ADR-028-audio-output-device.md) 音频设备 | §11.2、ADR-006 §7 的失败即静默，补充系统默认输出、诊断与有限重建 | egui/src/audio.rs 及子模块、egui/src/audio_tests.rs |
+| [ADR-031](decisions/ADR-031-dialogue-reader.md) 时钟中断查询 | 扩充 ADR-025：新增只读 `SimulationControl::clock_reset_applied()`，其余不变 | core/tests/e2_clock.rs、egui/src/e2_tests.rs |
+| [ADR-034](decisions/ADR-034-unicode-segmentation-and-font-preflight.md) 字体预检 | ADR-010 的 `font_path` 只检查可读，改为打开窗口前解析，失败返回 `FontIssue` | egui/src/fonts.rs、egui/src/lib.rs |
 
 测试路径省略了 `crates/trellia-` 前缀。
 
@@ -59,7 +61,7 @@
 1. `load_atlas / load_clip` 和各自 `_into` 入口保留。新图通过完整图集校验后才登记，共享图片不因失败被移除。片段同相对键只允许同图集命中。换图集请分键，冲突或已有未绑定同名片段返回 `AssetError::Validation`。手工 `AnimationClip` 增加 `atlas: Some(handle)`，自行保证索引并仅按句柄播放可填 `None`。`Assets::path_by_handle` 可反查具名资源。句柄限原表，跨 World 重新获取。[动画绑定](crates/trellia-gfx.md)
 2. 继续全载，或以 `read_atlas_layout(server, rel)` 和 `read_clip_timing(server, &layout, rel)` 读取 `AtlasLayout / ClipTiming`。只解析 RON，不读 PNG、不登记。用 `validate_bounds(width, height)` 核对给定尺寸。菜单或准备期严格加载并核对根、键、帧序、整数矩形、锚点、事件与绑定。整组就绪才切换，保留原可用组。[组装测试](../crates/trellia-egui/src/d6_tests/group.rs) 供参考，应用持有组和选择状态。没有第二播放器、自动淘汰或像素释放。
 3. CPU 校验可用 `checked_rgba8_len`、`validate_image`、`AssetServer::load_image_with_limit`。旧 `load_image` 仍可用。窗口提供 `TextureLimits`，未知真实值时用 egui 当前有效值，已知取更小者，明确低于 1024 终止。可选 `TexturePreflight` 在首帧前、能力变化或 `TexturePreflight::request(world)` 后的帧前执行。用 `limits.check(images, handle)` 遍历已准备组，必需项失败返回 `TextureIssue`，可选项整体降级。禁止在预检、固定步、战斗绘制和 UI 重排里解码。独立坏图绘制占位，查 `TextureDiagnostics`。缓存只代表请求交给 egui，无法确认驱动完成。[纹理检查](crates/trellia-egui.md)
-4. Glow 和默认垂直同步保留。默认 `Continuous`。显式 `app.insert_resource(trellia::egui_backend::RepaintPolicy::WhenFrozen)` 后仅冻结且无待办可等待。调试、命令、音频、延后指针与纹理重选等由后端检查。自定义动画每遍重新 `request_repaint()`，离散动画按绝对期限剩余时间 `request_repaint_after`，后台先入队再通知。根窗口明确隐藏且只有 logic 的中断在恢复首遍发一次 `request_clock_reset()`，跳过普通累加。未知、单独失焦或长间隔不推断休眠。无窗口仍显式驱动。[重绘策略](crates/trellia-egui.md)
+4. Glow 和默认垂直同步保留。默认 `Continuous`。显式 `app.insert_resource(trellia::egui_backend::RepaintPolicy::WhenFrozen)` 后仅冻结且无待办可等待。调试、命令、音频、延后指针与纹理重选等由后端检查。自定义动画每遍重新 `request_repaint()`，离散动画按绝对期限剩余时间 `request_repaint_after`，后台先入队再通知。根窗口明确隐藏且只有 logic 的中断在恢复首遍发一次 `request_clock_reset()`，跳过普通累加。模拟之外的阅读或动画时钟用 `SimulationControl::clock_reset_applied()` 识别该外帧并重设基准。未知、单独失焦或长间隔不推断休眠。无窗口仍显式驱动。[重绘策略](crates/trellia-egui.md)
 
 ## Rootguard
 

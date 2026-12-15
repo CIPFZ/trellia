@@ -48,6 +48,11 @@ ALLOWED = {
 }
 # examples/* 下的示例：任意 trellia crate + 通用依赖 + egui / anyhow / env_logger（不允许 eframe / rodio / image）
 EXAMPLE_ALLOWED = ({"trellia", "trellia-animation"} | FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow", "env_logger"}, "ADR-002")
+# 逐示例的人工授权例外，只作用于所列示例（AGENT.md 3.3）
+EXAMPLE_EXTRA = {
+    # ADR-034：对话框示例直接依赖扩展字素切分
+    "hello_window": ({"unicode-segmentation"}, "ADR-034"),
+}
 
 with open(sys.argv[1], encoding="utf-8") as f:
     meta = json.load(f)
@@ -61,6 +66,9 @@ for pkg in meta["packages"]:
         allowed, rule = ALLOWED[name]
     elif "/examples/" in manifest:
         allowed, rule = EXAMPLE_ALLOWED
+        if name in EXAMPLE_EXTRA:
+            extra, extra_rule = EXAMPLE_EXTRA[name]
+            allowed, rule = allowed | extra, f"{rule}/{extra_rule}"
     else:
         violations.append(f"{name}: 未登记的 workspace crate（请在 check_deps.sh 中登记其规则）")
         continue

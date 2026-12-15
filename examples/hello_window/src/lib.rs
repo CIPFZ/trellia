@@ -1,8 +1,12 @@
 //! # `hello_window`
 //!
 //! M3 验收示例：在 letterbox 逻辑画面中显示 "Trellia" 文字与一个矩形（UC-20、UC-25）。
+//!
+//! 同包示例 `dialogue` 见 [`dialogue`] 模块：可交互的中文对话框（ADR-031）。
 
 #![forbid(unsafe_code)]
+
+pub mod dialogue;
 
 use trellia::prelude::*;
 
