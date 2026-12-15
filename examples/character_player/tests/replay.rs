@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use character_player::{Action, Budget, Package, Samples, Script, open, pick, replay};
-use trellia_animation::{Affine2, Performer, Vec2};
+use trellia_animation::{Affine2, Performer, Phase, Vec2};
 
 fn fox_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox")
@@ -284,6 +284,89 @@ fn a10_picks_topmost_visible_part_across_two_characters() {
     assert!(pd.hit(Vec2::new(200., 250.)).is_some());
 }
 
+/// 复核用例：待机躯干在 1,680 缩放为 1，1,800 为 peak。
+fn swelling(name: &str, peak: &str) -> Package {
+    variant(
+        name,
+        "            Translation(joint: 1, keys: [",
+        &format!(
+            "            Scale(joint: 1, keys: [(at: 1680, value: (1,1)),(at: 1800, value: ({peak},1))]),\n            Translation(joint: 1, keys: ["
+        ),
+    )
+}
+fn badpose(name: &str) -> Package {
+    swelling(name, "1e38")
+}
+
+fn script(steps: Vec<u64>, ops: Vec<(u64, Action)>) -> Script {
+    Script {
+        steps,
+        until: 120,
+        ops,
+        samples: Samples::At(vec![]),
+    }
+}
+
+/// 复核 2：公开回放接口与命令行共用校验，空步长、全零与频率零立即报错。
+#[test]
+fn script_validation_is_shared_by_entry_and_cli() {
+    let pkg = fox();
+    let ok = replay(&pkg, &script(vec![0, 120], vec![])).unwrap();
+    assert_eq!(
+        ok,
+        [
+            "# 角色 1 小狐狸 实例 1 终点 120",
+            "# 结束 t=120 帧 2 标记 0 完成 0"
+        ]
+    );
+    assert!(Script::hz(0).is_empty());
+    for (steps, want) in [
+        (vec![], "为空"),
+        (vec![0, 0], "至少要有一个为正"),
+        (Script::hz(0), "为空"),
+    ] {
+        let s = script(steps.clone(), vec![]);
+        assert!(s.validate().unwrap_err().contains(want), "{steps:?}");
+        assert!(replay(&pkg, &s).unwrap_err().contains(want), "{steps:?}");
+    }
+    let unordered = script(vec![120], vec![(100, Action::Click), (0, Action::Pause)]);
+    assert!(replay(&pkg, &unordered).unwrap_err().contains("按时刻排列"));
+    let dir = fox_dir();
+    for args in [&["--hz", "0"][..], &["--steps", "0,0"], &["--steps", ""]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_character_player"))
+            .arg("replay")
+            .arg(&dir)
+            .args(["--until", "120"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+/// 复核 1：回放每帧在候选状态上求姿态，溢出帧不交付铃声、不输出采样。
+#[test]
+fn replay_rejects_the_overflowing_frame_without_notices() {
+    let pkg = badpose("badpose-replay");
+    let lines = run(&pkg, vec![120], 1680, &[(0, Action::Click)]);
+    assert!(lines.last().unwrap().ends_with("标记 0 完成 0"));
+    let script = Script {
+        steps: vec![120],
+        until: 7920,
+        ops: vec![(0, Action::Click)],
+        samples: Samples::All,
+    };
+    let e = replay(&pkg, &script).unwrap_err();
+    assert!(
+        e.starts_with("t=1800 推进失败") && e.contains("溢出"),
+        "{e}"
+    );
+    // 同一份角色在单位放置下有限，只在更大的放置下溢出（窗口放大两倍）。
+    let edge = swelling("edge", "1.2e36");
+    let lines = run(&edge, vec![120], 7920, &[(0, Action::Click)]);
+    assert_eq!(cues(&lines).len(), 2);
+}
+
 #[cfg(feature = "window")]
 mod window {
     use super::*;
@@ -402,5 +485,123 @@ mod window {
         r.frame_ui(raw(click(target)), 1. / 60.);
         r.frame_ui(raw(vec![]), 1. / 60.);
         assert_eq!(ops(&mut r), ["op 1 Accepted"]);
+    }
+
+    fn affines(r: &HeadlessRunner) -> usize {
+        format!("{:?}", r.last_draw_list())
+            .matches("Affine")
+            .count()
+    }
+
+    /// 复核 1：窗口在 1,800 合成溢出时保留最后正常画面与拾取，不推进、不提示、不记标记。
+    #[test]
+    fn window_keeps_the_last_picture_when_the_pose_overflows() {
+        let mut r =
+            HeadlessRunner::new(app(badpose("badpose-window"), &Options::default()).unwrap());
+        let p = body(&mut r);
+        r.click(p);
+        r.frames(13);
+        assert_eq!(show(&mut r).performer().status().time, 1680);
+        let (parts, picture) = (affines(&r), show(&mut r).performer().pose().clone());
+        assert!(parts > 0);
+        r.frame();
+        let s = show(&mut r);
+        assert_eq!(s.performer().status().time, 1680);
+        assert!(s.error().unwrap().contains("溢出"));
+        assert_eq!((s.notice(), s.tally().markers), (None, 0));
+        assert_eq!(s.performer().pose(), &picture);
+        assert!(s.hit(p).is_some());
+        assert_eq!(affines(&r), parts);
+        assert!(!format!("{:?}", r.last_draw_list()).contains("cue 1"));
+        // 失败期间的点击携原序号等待重试，数量有上限，失败原因只记一次。
+        for _ in 0..40 {
+            r.click(p);
+        }
+        let s = show(&mut r);
+        assert_eq!(s.retrying(), character_player::window::RETRY_CAP);
+        assert_eq!(
+            s.tally().dropped,
+            40 - character_player::window::RETRY_CAP as u64
+        );
+        assert_eq!(s.log().iter().filter(|l| l.contains("failed")).count(), 1);
+        // 重置取代等待中的旧点击：回到待机，清除错误，不因旧点击重新挥手，不补发铃声。
+        r.press_key(Key::Digit0);
+        let s = show(&mut r);
+        assert_eq!(s.performer().status().phase, Phase::Idle);
+        assert_eq!((s.error(), s.retrying(), s.notice()), (None, 0, None));
+        let t = s.tally();
+        assert_eq!((t.markers, t.accepted, t.dropped), (0, 2, 40));
+        assert!(s.log().iter().all(|l| !l.contains("marker")));
+    }
+
+    /// 复核 4：1,800 铃声提示后按 0，旧提示消失，回待机后不重复交付。
+    #[test]
+    fn reset_clears_the_old_notice_without_repeating_events() {
+        let mut r = HeadlessRunner::new(app(fox(), &Options::default()).unwrap());
+        let p = body(&mut r);
+        r.click(p);
+        r.frames(14);
+        let s = show(&mut r);
+        assert_eq!(s.performer().status().time, 1800);
+        assert_eq!(s.notice(), Some("cue 1"));
+        assert!(format!("{:?}", r.last_draw_list()).contains("cue 1"));
+        r.press_key(Key::Digit0);
+        let s = show(&mut r);
+        assert_eq!(s.notice(), None);
+        assert_eq!(s.performer().status().phase, Phase::Idle);
+        assert!(!format!("{:?}", r.last_draw_list()).contains("cue 1"));
+        r.frames(64);
+        let s = show(&mut r);
+        let t = s.tally();
+        assert_eq!(
+            (t.markers, t.completes, t.accepted, t.failures),
+            (1, 0, 2, 0)
+        );
+        assert_eq!(s.log().iter().filter(|l| l.contains("marker")).count(), 1);
+        assert_eq!(s.notice(), None);
+        assert_eq!(s.performer().status().phase, Phase::Idle);
+    }
+
+    /// 复核 3：2,000 次挥手后常驻日志与容量不增长，完整记录逐行流式写出。
+    #[test]
+    fn resident_log_stays_bounded_over_2000_waves() {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("g3-window-log.txt");
+        let options = Options {
+            log: Some(path.clone()),
+            ..Options::default()
+        };
+        let mut r = HeadlessRunner::new(app(fox(), &options).unwrap());
+        let p = body(&mut r);
+        let cap = show(&mut r).log_capacity();
+        assert_eq!(cap, character_player::window::LOG_CAP);
+        for i in 1..=2000u64 {
+            r.click(p);
+            r.frames(65);
+            let s = show(&mut r);
+            assert!(s.log().len() <= cap && s.log_capacity() == cap, "第 {i} 次");
+            assert_eq!(s.tally().completes, i, "第 {i} 次");
+        }
+        let s = show(&mut r);
+        let t = s.tally();
+        assert_eq!(
+            (
+                t.acks,
+                t.accepted,
+                t.markers,
+                t.completes,
+                t.failures,
+                t.dropped
+            ),
+            (2000, 2000, 2000, 2000, 0, 0)
+        );
+        assert!(s.log().last().unwrap().ends_with("clip 20 complete"));
+        drop(r);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let count = |s: &str| text.lines().filter(|l| l.contains(s)).count();
+        assert_eq!(text.lines().count(), 6000);
+        assert_eq!(
+            (count("Accepted"), count("marker 1"), count("complete")),
+            (2000, 2000, 2000)
+        );
     }
 }

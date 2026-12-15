@@ -99,7 +99,7 @@ pub struct Script {
     pub samples: Samples,
 }
 impl Script {
-    /// 一秒内固定频率的帧增量，余量逐帧累计，总和恰为一秒。
+    /// 一秒内固定频率的帧增量，余量逐帧累计，总和恰为一秒。频率为零时为空，由 [Self::validate] 拒绝。
     #[must_use]
     pub fn hz(hz: u64) -> Vec<u64> {
         let per = u64::from(trellia_animation::UNITS_PER_SECOND);
@@ -143,17 +143,35 @@ impl Script {
                 _ => return Err(format!("未知参数 {flag}")),
             }
         }
-        let steps = steps.unwrap_or_else(|| vec![120]);
-        if !steps.iter().any(|&s| s > 0) {
-            return Err("帧增量至少要有一个为正".into());
-        }
         ops.sort_by_key(|o| o.0);
-        Ok(Self {
-            steps,
+        let script = Self {
+            steps: steps.unwrap_or_else(|| vec![120]),
             until: until.ok_or("缺少 --until")?,
             ops,
             samples,
-        })
+        };
+        script.validate()?;
+        Ok(script)
+    }
+
+    /// 命令行与 [replay] 共用的校验：帧增量非空且至少一个为正，控制按时刻排列。
+    ///
+    /// # Errors
+    /// 违反上述任一条。
+    pub fn validate(&self) -> Result<(), String> {
+        if self.steps.is_empty() {
+            return Err("帧增量为空（频率为零？）".into());
+        }
+        if !self.steps.iter().any(|&s| s > 0) {
+            return Err("帧增量至少要有一个为正".into());
+        }
+        if let Some(w) = self.ops.windows(2).find(|w| w[1].0 < w[0].0) {
+            return Err(format!(
+                "控制时刻 {} 排在 {} 之后，应按时刻排列",
+                w[1].0, w[0].0
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -174,8 +192,8 @@ fn phase(p: Phase) -> &'static str {
     }
 }
 
-/// 一帧边界上的可比较状态。
-fn sample(p: &mut Performer, pkg: &Package, t: u64) -> Result<String, String> {
+/// 一帧边界上的可比较状态，姿态取本帧与通知一起提交的那一份。
+fn sample(p: &Performer, pkg: &Package, t: u64) -> Result<String, String> {
     let s = p.status();
     let mut line = format!(
         "t={t} 待机 {}:{}/{} 阶段={}",
@@ -195,7 +213,7 @@ fn sample(p: &mut Performer, pkg: &Package, t: u64) -> Result<String, String> {
     if s.paused {
         line += " 暂停";
     }
-    let pose = p.evaluate(Affine2::IDENTITY).map_err(|e| e.to_string())?;
+    let pose = p.pose();
     for &id in &pkg.joints {
         let l = pose.local(id).ok_or(format!("关节 {id} 缺失"))?;
         line += &format!(
@@ -214,11 +232,12 @@ fn sample(p: &mut Performer, pkg: &Package, t: u64) -> Result<String, String> {
     Ok(line)
 }
 
-/// 按脚本回放，返回逐行记录。动画错误或脚本与帧边界不符时报错。
+/// 按脚本回放，返回逐行记录。每帧在候选状态上求姿态，成功才提交并交付通知。
 ///
 /// # Errors
-/// 角色没有交互预设、控制无效、推进失败或采样点未落在帧边界。
+/// 脚本未通过 [Script::validate]、角色没有交互预设、控制无效、推进或姿态失败、采样点未落在帧边界。
 pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
+    script.validate()?;
     let mut p = Performer::new(pkg.character.clone(), INSTANCE).map_err(|e| e.to_string())?;
     let mut ops = Vec::with_capacity(script.ops.len());
     for (seq, &(at, action)) in script.ops.iter().enumerate() {
@@ -258,7 +277,7 @@ pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
         let batch = &ops[sent..sent + count];
         sent += count;
         let out = p
-            .advance(dt, batch)
+            .advance_with_pose(dt, batch, Affine2::IDENTITY)
             .map_err(|e| format!("t={end} 推进失败：{e}"))?;
         for ack in out.acks {
             let op = &batch[batch.iter().position(|o| o.seq == ack.seq).unwrap_or(0)];
@@ -296,7 +315,7 @@ pub fn replay(pkg: &Package, script: &Script) -> Result<Vec<String>, String> {
         t = end;
         if (first || dt > 0) && wanted(t) && hit.last() != Some(&t) {
             hit.push(t);
-            lines.push(sample(&mut p, pkg, t)?);
+            lines.push(sample(&p, pkg, t)?);
         }
         first = false;
         if t >= script.until {

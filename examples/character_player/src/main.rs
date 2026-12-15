@@ -9,7 +9,8 @@ const USAGE: &str = "用法：
   character_player check  <目录或清单> [--budget 项=值,...]
   character_player replay <目录或清单> --until 时刻 [--step N | --steps a,b,.. | --hz H]
                           [--op 时刻:控制]... [--sample all|t1,t2,..] [--budget ..]
-  character_player play   <目录或清单> [--font 字体文件] [--capture 输出目录] [--budget ..]
+  character_player play   <目录或清单> [--font 字体文件] [--capture 输出目录]
+                          [--log 完整记录文件] [--budget ..]
 控制：click、trigger=N、cancel、replace[=N]、restart、pause、resume、reset
 预算项：manifest、images、side、file、decoded";
 
