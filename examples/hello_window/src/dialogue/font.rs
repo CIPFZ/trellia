@@ -1,4 +1,4 @@
-//! 正文字体：来源、预检与安装（K2“字体从哪里来”，ADR-031 第 11 条，ADR-032）。
+//! 正文字体：来源、预检与安装（K2“字体从哪里来”，ADR-031 第 11 条，ADR-034）。
 //!
 //! 仓库不带字体。显式路径优先，其次环境变量，最后探测常见系统位置。
 
@@ -170,7 +170,7 @@ impl BodyFont {
         let mut data = egui::FontData::from_owned(bytes);
         data.index = source.index;
         let data = Arc::new(data);
-        // 解析与覆盖检查在后端预检的同一次解析中完成（ADR-032）。
+        // 解析与覆盖检查在后端预检的同一次解析中完成（ADR-034）。
         let result =
             trellia::egui_backend::inspect_font(&data, |view| missing_chars(view, required));
         match result {

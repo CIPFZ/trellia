@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn complex_graphemes_survive_wrapping_paging_and_reveal() {
-        // 组合重音、ZWJ 家庭、彩虹旗、区域与标签旗帜、键帽、印度系连字和泰文混排（ADR-032）。
+        // 组合重音、ZWJ 家庭、彩虹旗、区域与标签旗帜、键帽、印度系连字和泰文混排（ADR-034）。
         let text = "开e\u{301}\u{302}👨\u{200D}👩\u{200D}👧🏳️\u{200D}🌈🇨🇳🇯🇵\
                     🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}\
                     1\u{FE0F}\u{20E3}क्षत्रिय กำลัง，“再见”！";

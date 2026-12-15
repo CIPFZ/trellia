@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn complex_graphemes_get_safe_ends_only_at_cluster_boundaries() {
-        // 默认字体缺多数字形时由回退或替代字符绘制；安全边界仍须落在扩展字素边界上（ADR-032）。
+        // 默认字体缺多数字形时由回退或替代字符绘制；安全边界仍须落在扩展字素边界上（ADR-034）。
         with_ctx(|ctx| {
             let s = style();
             let mut m = EguiMeasure::new(ctx, &s);

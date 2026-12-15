@@ -20,7 +20,7 @@
 | [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 等待 | §11.2 的无条件重绘改为默认持续、显式选择等待 | core/tests/e2_clock.rs、egui/src/e2_tests.rs、devtools/tests/e2_panel.rs 和 E1/E2 独立对照 |
 | [ADR-028](decisions/ADR-028-audio-output-device.md) 音频设备 | §11.2、ADR-006 §7 的失败即静默，补充系统默认输出、诊断与有限重建 | egui/src/audio.rs 及子模块、egui/src/audio_tests.rs |
 | [ADR-031](decisions/ADR-031-dialogue-reader.md) 时钟中断查询 | 扩充 ADR-025：新增只读 `SimulationControl::clock_reset_applied()`，其余不变 | core/tests/e2_clock.rs、egui/src/e2_tests.rs |
-| [ADR-032](decisions/ADR-032-unicode-segmentation-and-font-preflight.md) 字体预检 | ADR-010 的 `font_path` 只检查可读，改为打开窗口前解析，失败返回 `FontIssue` | egui/src/fonts.rs、egui/src/lib.rs |
+| [ADR-034](decisions/ADR-034-unicode-segmentation-and-font-preflight.md) 字体预检 | ADR-010 的 `font_path` 只检查可读，改为打开窗口前解析，失败返回 `FontIssue` | egui/src/fonts.rs、egui/src/lib.rs |
 
 测试路径省略了 `crates/trellia-` 前缀。
 

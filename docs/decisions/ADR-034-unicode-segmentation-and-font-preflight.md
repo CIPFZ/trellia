@@ -1,4 +1,4 @@
-# ADR-032 对话示例直接依赖 unicode-segmentation，egui 后端预检追加字体
+# ADR-034 对话示例直接依赖 unicode-segmentation，egui 后端预检追加字体
 
 2026-12-15 · 总控裁决 ADR-031 两项待裁决后实施 · 扩展 UC-25，不修订 SPEC 原文
 

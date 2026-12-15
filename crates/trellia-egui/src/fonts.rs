@@ -1,7 +1,7 @@
 //! 追加字体（游戏 spec E-1，ADR-010）：把一个 TTF / OTF 作为回退字体加入 egui 的比例与等宽字体族。
 //!
 //! `DrawList` 文字与 egui 控件共用同一个 egui 上下文，因此两者都能显示该字体中的字形（如中文）。
-//! 打开窗口前先在独立线程中解析一次（ADR-032），解析通过的数据原样放入字体定义，不再复制。
+//! 打开窗口前先在独立线程中解析一次（ADR-034），解析通过的数据原样放入字体定义，不再复制。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ pub const CJK_FONT_NAME: &str = "trellia-extra";
 /// 预检时该字面在只含它自己的字体集中的名字。
 const PROBE_NAME: &str = "trellia-font-probe";
 
-/// 字体预检失败：文件不可读，或 epaint 无法解析（ADR-032）。对应 UC-25。
+/// 字体预检失败：文件不可读，或 epaint 无法解析（ADR-034）。对应 UC-25。
 #[derive(Debug)]
 pub enum FontIssue {
     /// 文件不可读。
@@ -57,7 +57,7 @@ impl std::error::Error for FontIssue {
     }
 }
 
-/// 在独立线程中用 epaint 解析 `data`，再把只含该字面的字体视图交给 `inspect`（ADR-032）。
+/// 在独立线程中用 epaint 解析 `data`，再把只含该字面的字体视图交给 `inspect`（ADR-034）。
 /// 比例与等宽字体族都只绑定该字面，`view.fonts.font(&FontFamily::Proportional)` 即可读取其字符映射。
 /// 对应 UC-25。
 ///

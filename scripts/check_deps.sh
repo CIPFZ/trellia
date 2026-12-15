@@ -50,8 +50,8 @@ ALLOWED = {
 EXAMPLE_ALLOWED = ({"trellia", "trellia-animation"} | FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow", "env_logger"}, "ADR-002")
 # 逐示例的人工授权例外，只作用于所列示例（AGENT.md 3.3）
 EXAMPLE_EXTRA = {
-    # ADR-032：对话框示例直接依赖扩展字素切分
-    "hello_window": ({"unicode-segmentation"}, "ADR-032"),
+    # ADR-034：对话框示例直接依赖扩展字素切分
+    "hello_window": ({"unicode-segmentation"}, "ADR-034"),
 }
 
 with open(sys.argv[1], encoding="utf-8") as f:

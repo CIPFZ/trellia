@@ -16,7 +16,7 @@ K1～K3 设计稿要求一个可运行的中文对话框，覆盖逐字显示、
 ### 位置与依赖
 
 1. 全部实现放在 `examples/hello_window` 的 `dialogue` 模块与同包示例 `dialogue`。不新建公共 crate，不改 gfx、scene、egui 后端。原 `hello_window` 示例和测试保持不变。
-2. 字素切分使用 unicode-segmentation 的扩展字素簇（[ADR-032](ADR-032-unicode-segmentation-and-font-preflight.md)，首轮曾在示例内自实现受限切分，已删除）。不新增其他依赖。
+2. 字素切分使用 unicode-segmentation 的扩展字素簇（[ADR-034](ADR-034-unicode-segmentation-and-font-preflight.md)，首轮曾在示例内自实现受限切分，已删除）。不新增其他依赖。
 
 ### 排版（K2）
 
@@ -37,7 +37,7 @@ K1～K3 设计稿要求一个可运行的中文对话框，覆盖逐字显示、
 
 ### 字体
 
-11. 示例通过 `--font 路径[#索引]` 或环境变量 `TRELLIA_DIALOGUE_FONT` 指定字体，未指定时探测常见系统中文字体位置。字体经后端预检 `inspect_font`（ADR-032）在独立线程中解析，并在同一次解析中核对、排版全部固定文案。覆盖检查读取该字面的字符映射，不用 `has_glyph`：单字面字体族中替代字面就是该字面本身，`has_glyph` 对所有字符都返回 false。缺字按字符聚合报告。正文使用独立字体族，中文字体在前、默认字体在后；原有比例字体族不变。仓库不提交字体文件。
+11. 示例通过 `--font 路径[#索引]` 或环境变量 `TRELLIA_DIALOGUE_FONT` 指定字体，未指定时探测常见系统中文字体位置。字体经后端预检 `inspect_font`（ADR-034）在独立线程中解析，并在同一次解析中核对、排版全部固定文案。覆盖检查读取该字面的字符映射，不用 `has_glyph`：单字面字体族中替代字面就是该字面本身，`has_glyph` 对所有字符都返回 false。缺字按字符聚合报告。正文使用独立字体族，中文字体在前、默认字体在后；原有比例字体族不变。仓库不提交字体文件。
 
 ### 引擎补充
 
@@ -58,4 +58,4 @@ K1～K3 设计稿要求一个可运行的中文对话框，覆盖逐字显示、
 
 ## 裁决
 
-两项待裁决已由总控批准，见 [ADR-032](ADR-032-unicode-segmentation-and-font-preflight.md)。
+两项待裁决已由总控批准，见 [ADR-034](ADR-034-unicode-segmentation-and-font-preflight.md)。

@@ -116,7 +116,7 @@ pub fn run(mut app: App, cfg: RunConfig) -> anyhow::Result<()> {
         ..eframe::NativeOptions::default()
     };
     options.glow_options.vsync = cfg.vsync;
-    // 打开窗口前读取并解析一次；未配置时不解析、不启动线程（ADR-032）。
+    // 打开窗口前读取并解析一次；未配置时不解析、不启动线程（ADR-034）。
     let font = cfg
         .font_path
         .as_deref()
