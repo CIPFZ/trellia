@@ -1,10 +1,12 @@
 //! 资产句柄与容器（SPEC.md 5.1）。
 
+use crate::{AssetError, Image, validate_image};
 use std::any::type_name;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::sync::{Arc, OnceLock};
 
 /// 可存入 [`Assets`] 的资产类型。对应 UC-30、UC-31。
 pub trait Asset: Send + Sync + 'static {}
@@ -63,6 +65,8 @@ impl<T> fmt::Debug for Handle<T> {
 pub struct Assets<T: Asset> {
     items: Vec<T>,
     by_path: HashMap<String, Handle<T>>,
+    // 仅在图片后端第一次查询或显式替换时创建，其他资产不分配版本表。
+    versions: OnceLock<Box<Versions>>,
 }
 
 impl<T: Asset> Default for Assets<T> {
@@ -70,6 +74,7 @@ impl<T: Asset> Default for Assets<T> {
         Self {
             items: Vec::new(),
             by_path: HashMap::new(),
+            versions: OnceLock::new(),
         }
     }
 }
@@ -98,7 +103,7 @@ impl<T: Asset> Assets<T> {
         self.items.get(h.id as usize)
     }
 
-    /// 可变借用资产。
+    /// 可变借用 CPU 资产。窗口同尺寸换图请用 [Assets::replace_images]，借用本身不失效纹理。
     pub fn get_mut(&mut self, h: Handle<T>) -> Option<&mut T> {
         self.items.get_mut(h.id as usize)
     }
@@ -145,6 +150,91 @@ impl<T: Asset> Assets<T> {
             .iter()
             .enumerate()
             .map(|(i, item)| (Handle::new(i as u32), item))
+    }
+}
+
+/// 仅用于比较同一进程内的图片来源，不持有图片数据，不可作为持久标识（UC-31）。
+#[derive(Clone, Debug, Default)]
+pub struct ImageVersion(Arc<()>);
+
+impl PartialEq for ImageVersion {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ImageVersion {}
+
+#[derive(Default)]
+struct Versions {
+    // 从未替换的图片共享表标记。每次成功发布只为这一批创建一个新标记。
+    initial: ImageVersion,
+    latest: Option<ImageVersion>,
+    edited: HashMap<Handle<Image>, ImageVersion>,
+}
+
+impl Assets<Image> {
+    fn versions(&self) -> &Versions {
+        self.versions.get_or_init(Box::default)
+    }
+
+    /// 后端据此判断是否换表或有显式替换。新增图片不影响已有项（UC-31）。
+    #[must_use]
+    pub fn image_epoch(&self) -> &ImageVersion {
+        let versions = self.versions();
+        versions.latest.as_ref().unwrap_or(&versions.initial)
+    }
+
+    /// 缓存须同时比较句柄和版本。未替换的同表图片共享版本（UC-31）。
+    #[must_use]
+    pub fn image_version(&self, key: Handle<Image>) -> Option<&ImageVersion> {
+        self.get(key)?;
+        let versions = self.versions();
+        Some(versions.edited.get(&key).unwrap_or(&versions.initial))
+    }
+
+    /// 在帧边界一次替换本表内一批同尺寸图片，保留路径和句柄（UC-30～32）。
+    /// 传入当前有效单边上限。先在准备期加载全部候选并检查其他必需依赖。
+    /// 仅保证 CPU 发布原子性，设备提交仍由后端检查。跨尺寸改版需重建配套表。
+    ///
+    /// # Errors
+    /// 缺失、重复、尺寸改变、超限或字节数错误时返回校验错误，整批保留旧值。
+    pub fn replace_images(
+        &mut self,
+        replacements: Vec<(Handle<Image>, Image)>,
+        max_side: usize,
+    ) -> Result<(), AssetError> {
+        if replacements.is_empty() {
+            return Ok(());
+        }
+        let mut seen = std::collections::HashSet::with_capacity(replacements.len());
+        for &(key, ref image) in &replacements {
+            let invalid = |reason: String| AssetError::Validation {
+                path: self
+                    .path_by_handle(key)
+                    .map_or_else(|| format!("{key:?}").into(), Into::into),
+                reason,
+            };
+            let old = self.get(key).ok_or_else(|| invalid("图片未登记".into()))?;
+            if !seen.insert(key) {
+                return Err(invalid("重复替换同一图片".into()));
+            }
+            validate_image(image, Some(max_side)).map_err(|e| invalid(e.to_string()))?;
+            if (old.width, old.height) != (image.width, image.height) {
+                return Err(invalid(format!(
+                    "替换需保持 {}×{}，实际 {}×{}",
+                    old.width, old.height, image.width, image.height
+                )));
+            }
+        }
+        let version = ImageVersion::default();
+        let mut versions = self.versions.take().unwrap_or_default();
+        for (key, image) in replacements {
+            self.items[key.id as usize] = image;
+            versions.edited.insert(key, version.clone());
+        }
+        versions.latest = Some(version);
+        self.versions = OnceLock::from(versions);
+        Ok(())
     }
 }
 
