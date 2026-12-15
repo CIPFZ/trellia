@@ -1,41 +1,65 @@
-# 测试与性能测量
+# 验证与性能测量
 
-## 日常检查
+使用 Git、Python 3.9+、Rust stable、rustfmt、Clippy 和系统编译工具。在仓库根目录运行。Linux 依赖见 [CI](../.github/workflows/ci.yml)。首次使用或锁文件更新后执行 `cargo fetch --locked`。默认离线，命令加 `--fetch` 可先按每个检出的锁文件预取。
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo doc --locked --workspace --no-deps
-./scripts/check_deps.sh
-```
-
-依赖检查脚本需要 Bash 和 Python 3。[CI](../.github/workflows/ci.yml) 在 Linux、macOS 和 Windows 上运行 Rust 检查。窗口行为和设备兼容性需要[单独实测](progress.md)。
-
-## 确定性回归
-
-在 macOS 上安装 Git、Python 3.9+、zsh、Bash、Rust stable、rustfmt、Clippy 和系统编译工具。在仓库根目录运行：
+## 常用入口
 
 ```sh
-cargo fetch --locked
-python3 -B scripts/verify.py
+python3 -B scripts/verify.py check
+
+# 提交后，先获取最新目标分支
+git fetch origin main
+BASE=$(git rev-parse --verify origin/main)
+python3 -B scripts/verify.py pr --base "$BASE"
+python3 -B scripts/verify.py full --base "$BASE"
 ```
 
-脚本离线校验[输入文件](../tests/stage1.sha256)，构建示例及功能组合，检查模块示例，并在 Debug 和 Release 下对照[测试清单](../tests/tests.txt)和 [5,800 步回放](../tests/trace.gz)。[唤醒测试](baselines/e1-wake/probe.rs)和[恢复测试](baselines/e2-wake/probe.rs)在临时副本中运行。日志位于 `target/verify/`。
+| 入口 | 范围 |
+|---|---|
+| `check` | 允许未提交改动。运行验证器自测、格式、全目标 Clippy、零警告文档、Debug 全工作区测试。Linux、macOS 增加 R1～R5 |
+| `pr` | 含上项。对干净提交比较两端 Debug 和 Release 测试，核对保护文件、回放、golden、独立库、功能组合、正常依赖树、Release 示例、模块文档和脚本。需要 Bash 和 zsh |
+| `full` | 含 `pr`。macOS 另跑 A2 驱动自测、E1 唤醒和 E2 恢复双构建、E3 微测量、G1 计时和分配探针。其他平台标出缺少的 Mac 证据。可指定必需的专项 |
+| `stage1` | 在临时检出运行第一阶段原脚本，独立于当前回归 |
 
-只查文件差异用 `python3 -B scripts/verify.py --inputs`。修改源码可能触发摘要不匹配。先核对差异，保留原始基准和种子 42 的 golden 快照，勿启用 `TRELLIA_BLESS`。
+交付时从最终提交建立独立检出，先确认 `git status --short` 为空。比较要求完整、不同的祖先和候选提交。分支落后时先更新候选。指定 `--head <分支完整 SHA>` 时，候选必须是以基线、分支头为有序双亲的试合并。`--base-ref main` 同时核对已获取的 `origin/main`。
 
-## 性能测量
+## 如何判断结果
+
+每轮创建 `target/verify/<run-id>/`。以本次退出码及新目录中的 `summary.json` 为准。报告包含两端身份、候选树、环境、命令、耗时、用例差异及日志相对路径。`check` 有未提交改动时树 ID 仅标识 HEAD。日志可能含本机路径，仅供本地排查。完成验收后可按 run-id 清理旧报告，`target/verify-base` 为可重建的基线构建缓存。
+
+- `PASS` 表示实际完成，`FAIL` 表示验证失败，`BLOCKED` 表示缺条件，`NOT_REQUESTED` 表示未请求。必需检查缺条件、报告不完整或进程异常均不能通过。缺少 runner 时没有有效的本轮结果。
+- `pr` 和 `full` 用临时 Git worktree 枚举基线，候选运行全部用例。按包、目标类型、目标名和测试路径计重。文档测试保留来源、所属项和 `compile_fail` 等类型，忽略行号。检查缺失、忽略、过滤和未完成。迁移优先保留旧入口，确需移除时单列原身份、替代覆盖和评审依据。详见 [ADR-033](decisions/ADR-033-verification.md)。
+- 保护 `tests/stage1.sha256`、`tests/tests.txt`、`tests/trace.gz` 和种子 42 快照。执行前后按目标提交核对。回放单线程按 1,800 步和 4,000 步顺序逐行比较。所有入口清除 `TRELLIA_BLESS`。禁止用候选重写预期。
+- 每个引擎库的 README 和 `docs/crates` 下的模块指南限 50 行，至少一个非空、无重复的 `rust` 围栏示例。示例用对应库及其直接依赖编译，改动后还要用新库复验旧文档调用。
+- CI 在 Windows 和 macOS 运行 `check`，Linux 运行包含基础检查的 `pr`。PR 用事件基线和试合并，main 推送用前后提交。合入时对照两份 Job Summary 的树 ID。已知验收树时加 `--expected-tree <树 ID>` 强制核对。树不同须重验相关专项。推送前序提交缺失时不能通过比较。
+
+单独运行验证器自测用 `python3 -B -m unittest discover -s scripts -p 'test_verify*.py'`。测试只在临时目录注入故障。
+
+## 专项接入
+
+`full --base "$BASE" --probe 名称=脚本.py` 可重复指定。名称使用小写英文、数字、下划线和短横线，以字母开头。`animation`、`text`、`story`、`memory`、`audio`、`window` 分别用于动画、排版、剧情、内存、音频和窗口。脚本由专项提供，需自行检查实际设备、资源加载、样本范围和断言。
+
+验证器用当前 Python 在仓库根目录启动脚本，传入 `VERIFY_RUN`。脚本将诊断写到 stderr，在 stdout 仅返回一个 JSON 对象。成功要求退出码为零、`status` 为 `PASS`、`run` 与本轮一致，且 `evidence` 为非空对象。缺条件返回 `BLOCKED` 和 `reason`。例如用 `--resource text=字体路径` 绑定资源，脚本须读取 `VERIFY_RESOURCE` 指向的文件并返回其 `sha256`。未指定的实机项目不计入通过数。
+
+## 第一阶段复现
+
+```sh
+python3 -B scripts/verify.py stage1
+```
+
+需 macOS、完整历史和对应依赖缓存。在 `dc1858baa109cf359cf39a8fac200eecb270bfbc` 按原锁文件、原工具核对 109 项输入、两种构建各 361 项测试、5,800 行回放、golden 和 18 份模块示例。工具链变化导致的失败需单列。
+
+旧命令 `python3 -B scripts/verify.py` 在当前目录执行整套历史校验，`python3 -B scripts/verify.py --inputs` 只查当前目录的历史输入。后续开发版本预期会报摘要差异。E3 采样及 E5 构建仍依赖旧入口，请在配套历史检出运行。
+
+## 性能与设备
 
 P2 [独立检出复跑](../scripts/p2/README.md) 按传入基线的实际测试清单检查回归。[验收结果](p2-memory.md) 分列 G1 性能对照、G2 联合验证与 Mac 原生窗口验证。
 
-以下命令在仓库根目录运行。性能采样使用 macOS 计数器，每次选新的输出目录，避免同时运行其他采样。
+`full` 只验证工具和探针可用。正式采样需在同机、同负载下分开预热和测量，保留样本数、单位、分位数与波动。听感、窗口、显示缩放和设备切换需要[单独实测](progress.md)。
 
-| 检查目标 | 命令或指南 |
+| 目的 | 入口 |
 |---|---|
-| PNG 尺寸上限，只读文件头 | `python3 -B scripts/check_texture_budget.py --max-side 2048 assets` |
-| 无窗口帧耗时 | `python3 -B scripts/a2/run.py target/a2-local` |
-| 汇总帧耗时 | `python3 -B scripts/a2/summary.py target/a2-local` |
+| PNG 尺寸预算 | `python3 -B scripts/check_texture_budget.py --max-side 2048 assets` |
+| 无窗口帧耗时 | `python3 -B scripts/a2/run.py target/a2-local`，再执行 `python3 -B scripts/a2/summary.py target/a2-local` |
 | 持续刷新、静态等待与定时唤醒 | `python3 -B docs/baselines/e2-wake/sample.py sample target/e2-local` |
-| 逐帧分配和内存 | [内存采样](baselines/e3-memory/README.md) |
-| 窗口交互与 CPU 提交耗时 | [Mac 原生采样](../scripts/e5/README.md) |
+| 分配和内存、原生窗口、仿射绘制 | [E3](baselines/e3-memory/README.md) · [E5](../scripts/e5/README.md) · [G1](../scripts/g1/README.md) |
