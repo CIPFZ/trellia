@@ -8,6 +8,8 @@
 
 预检先查尺寸、溢出和实际字节，再由窗口按有效上限筛选。加载必需资产失败时交给 `app.record_startup_error`。图集请走 gfx 严格入口，避免先登记未校验图像。
 
+调用方自行限定读取范围时，可把已读入的字节交给 `decode_png`。它先把头部宽高交给回调核对，例如清单尺寸与解码预算，通过后才解码，并复核输出与头部一致（ADR-036）。
+
 ```rust
 use trellia_assets::{checked_rgba8_len, validate_image, AssetServer};
 
