@@ -11,13 +11,14 @@ fn mark(n: usize) {
     black_box(Vec::<u8>::with_capacity(black_box(n)));
 }
 
-fn rss() -> u64 {
+fn rss() -> Option<u64> {
     let pid = std::process::id().to_string();
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid])
         .output()
-        .expect("ps");
-    String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().unwrap_or(0) * 1024
+        .ok()?;
+    let kb = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()?;
+    kb.checked_mul(1024)
 }
 
 fn main() {
@@ -29,6 +30,7 @@ fn main() {
         let decoded = pkg.usage.decoded;
         drop(pkg);
         mark(131021);
-        eprintln!("round={round} decoded={decoded} rss={}", rss());
+        let bytes = rss().map_or_else(|| "NA".to_owned(), |n| n.to_string());
+        eprintln!("round={round} decoded={decoded} rss={bytes}");
     }
 }

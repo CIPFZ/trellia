@@ -382,7 +382,7 @@ mod g3 {
         for name in ["rehearse", "retry"] {
             let c = Character::build(model(2, true)).unwrap();
             let mut p = Performer::new(c, 1).unwrap();
-            let mut frame = |i: u64, p: &mut Performer| {
+            let frame = |i: u64, p: &mut Performer| {
                 let at = p.status().time;
                 let ops = [op(1, i + 1, at, Control::Trigger(CLICK))];
                 black_box(step(name, p, &ops, place(1)));

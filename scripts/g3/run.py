@@ -88,12 +88,14 @@ def open_close():
     total = 0
     print("| 轮 | 打开存活 | 释放后变化 | 净变化累计 | RSS MiB |")
     print("|---:|---:|---:|---:|---:|")
-    rss = re.findall(r"rss=(\d+)", out.stderr)
+    rss = re.findall(r"rss=(\d+|NA)", out.stderr)
     opened = [r for r in rows if r[0] == 131027]
     closed = [r for r in rows if r[0] == 131023]
+    assert len(opened) == len(closed) == len(rss) == 20, "目录开关采样不完整"
     for i, (o, c) in enumerate(zip(opened, closed)):
         total += o[5] + c[5]
-        print(f"| {i} | {o[5]} | {c[5]} | {total} | {int(rss[i]) / 2**20:.2f} |")
+        mib = "NA" if rss[i] == "NA" else f"{int(rss[i]) / 2**20:.2f}"
+        print(f"| {i} | {o[5]} | {c[5]} | {total} | {mib} |")
 
 
 for step in what:
