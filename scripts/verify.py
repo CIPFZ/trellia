@@ -80,7 +80,8 @@ def environment(target):
                CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target / "a2-build"),
                RUSTDOCFLAGS="-D warnings", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     for key in ("TRELLIA_ASSETS", "TRELLIA_BLESS", "TRELLIA_C1_TRACE", "RUST_TEST_NOCAPTURE",
-                "CARGO_ENCODED_RUSTDOCFLAGS", "PYTHONOPTIMIZE"):
+                "CARGO_ENCODED_RUSTDOCFLAGS", "PYTHONOPTIMIZE", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT",
+                "GITHUB_ENV", "GITHUB_PATH"):
         env.pop(key, None)
     return env
 
@@ -144,14 +145,45 @@ class Report:
                                + (stdout[-400:] + stderr[-900:]))
         return stdout, stderr
 
-    def finish(self):
+    def finish(self, job_summary=None):
         self.data.update(seconds=round(time.monotonic()-self.start, 3), log_bytes=size(self.out))
         path = self.out / "summary.json"
         raw = (json.dumps(self.data, ensure_ascii=False, indent=2)+"\n").encode()
         temp = path.with_suffix(".tmp")
         require(temp.write_bytes(raw) == len(raw) and temp.read_bytes() == raw, "报告写入不完整")
+        if job_summary:
+            message = summary(self.data)
+            with Path(job_summary).open("a", encoding="utf8") as f:
+                require(f.write(message) == len(message), "Job Summary 未完整写入")
         temp.replace(path)
         print(self.data["status"], self.data["seconds"], "s", path, flush=True)
+
+
+def verify_tree(tree, expected):
+    require(tree == expected, f"候选树 {tree} 与验收树 {expected} 不符，需重验专项")
+
+
+def summary(data):
+    # 仅输出固定标签、提交和计数。日志、自由文本与资源路径留在本机。
+    lines = [f"### Trellia {data['scope']} · {data['status']}"]
+    for key in ("base", "head", "candidate", "tree", "anchor"):
+        sha = data.get(key)
+        if sha and re.fullmatch("[0-9a-f]{40}", sha):
+            lines.append(f"- {key} ``{sha}``")
+    for mode, change in data.get("coverage", {}).items():
+        lines.append(f"- {mode} {change['base']} → {change['candidate']}，"
+                     f"新增 {len(change['added'])}，缺失 {len(change['missing'])}")
+    for task in data["tasks"]:
+        if task["status"] != "PASS":
+            lines.append(f"- {task['name']} {task['status']}")
+        elif "rows" in task:
+            lines.append(f"- {task['name']} {task['rows']} 行一致")
+        elif "passed" in task:
+            lines.append(f"- {task['name']} {task['passed']} 项通过"
+                         + ("，golden 已核对" if task.get("golden") == "PASS" else ""))
+    lines.append(f"- 用时 {data.get('seconds', 0)} s")
+    return "\n".join(lines)+"\n"
+
 
 
 def tools(report, root, fetch):
@@ -248,13 +280,19 @@ def execute(report, args):
         if args.mode in ("pr", "full"):
             require(not dirty, "候选有未提交文件")
             validate(ROOT, args.base, tip, args.head)
+            if args.expected_tree:
+                verify_tree(tree, args.expected_tree)
+                report.data["expected_tree"] = args.expected_tree
+            if args.base_ref:
+                live = git(ROOT, "rev-parse", "--verify", "refs/remotes/origin/"+args.base_ref)
+                require(live.decode().strip() == args.base, "目标分支已前进，更新试合并后重跑")
             protect(ROOT, args.base)
             print(args.base, "→", tip, flush=True)
     if args.mode == "stage1":
         return history(report, args.fetch)
-    tools(report, ROOT, args.fetch)
-    basic(report)
     if args.mode == "check":
+        tools(report, ROOT, args.fetch)
+        basic(report)
         from verify_cases import executed
         with report.task("debug") as item:
             out, _ = report.run(ROOT, "cargo", "test", "--workspace", "--frozen")
@@ -262,6 +300,8 @@ def execute(report, args):
             require(item["passed"], "缺少测试结果")
         return
     try:
+        tools(report, ROOT, args.fetch)
+        basic(report)
         with checkout(ROOT, args.base) as src:
             with report.task("baseline") as item:
                 require(report.data["rustc"] == report.run(src, "rustc", "-Vv")[0].strip()
@@ -290,6 +330,8 @@ def main(argv):
     parser.add_argument("--fetch", action="store_true", help="先按锁文件预取依赖")
     parser.add_argument("--base", help="目标提交完整 SHA")
     parser.add_argument("--head", help="试合并第二父提交完整 SHA")
+    parser.add_argument("--expected-tree", help="已验收的文件树 ID")
+    parser.add_argument("--base-ref", help="核对本次获取的远端目标分支")
     parser.add_argument("--probe", action="append", default=[], metavar="NAME=SCRIPT")
     parser.add_argument("--resource", action="append", default=[], metavar="NAME=FILE")
     args = parser.parse_args(argv)
@@ -304,7 +346,8 @@ def main(argv):
         setattr(args, key, paths)
     if args.resource.keys()-args.probe.keys():
         parser.error("资源须绑定对应的 --probe")
-    if bool(args.base) != (args.mode in ("pr", "full")) or (args.head and not args.base):
+    if bool(args.base) != (args.mode in ("pr", "full")) or (
+            (args.head or args.base_ref or args.expected_tree) and not args.base):
         parser.error("pr 和 full 要求 --base，其他模式不接受提交参数")
     report = Report(ROOT, argv)
     try:
@@ -314,7 +357,9 @@ def main(argv):
         report.data.update(status="BLOCKED" if isinstance(exc, Blocked) else "FAIL", reason=str(exc))
         (report.out/"failure.log").write_text(traceback.format_exc(), encoding="utf8")
         print(exc, file=sys.stderr)
-    report.finish()
+    report.finish(os.environ.get("GITHUB_STEP_SUMMARY"))
+    print(summary(report.data), end="")
+    print(report.data["rerun"])
     return int(report.data["status"] != "PASS")
 
 

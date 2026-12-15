@@ -74,3 +74,43 @@ class Repository(unittest.TestCase):
         out, err = r.run(self.root, sys.executable, "-c",
                          "import sys;print('test');print('log', file=sys.stderr)")
         self.assertEqual((out.strip(), err.strip()), ("test", "log"))
+
+    def test_trial_merge(self):
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        head = self.git("commit-tree", tree, "-p", self.base, "-m", "branch")
+        trial = self.git("commit-tree", tree, "-p", self.tip, "-p", head, "-m", "trial")
+        v.validate(self.root, self.tip, trial, head)
+        for base, branch in ((self.base, head), (self.tip, self.base), (head, self.tip)):
+            with self.assertRaises(ValueError):
+                v.validate(self.root, base, trial, branch)
+
+    def test_report_failed_write(self):
+        r = v.Report(self.root, ["pr"])
+        (r.out/"summary.tmp").mkdir()
+        with self.assertRaises(OSError):
+            r.finish()
+        self.assertFalse((r.out/"summary.json").exists())
+
+    def test_summary(self):
+        r = v.Report(self.root, ["pr"])
+        r.data.update(status="FAIL", base=self.base, candidate=self.tip, tree="a"*40,
+                      reason="/private/path", coverage={"debug": dict(base=4, candidate=5,
+                      missing=["sensitive"], added=["a", "b"])})
+        text = v.summary(r.data)
+        self.assertIn("FAIL", text)
+        self.assertIn(self.base, text)
+        self.assertIn("4 → 5", text)
+        self.assertNotIn("/private", text)
+        self.assertNotIn("sensitive", text)
+
+    def test_clean_environment(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, TRELLIA_BLESS="0", TRELLIA_C1_TRACE="yes", TRELLIA_ASSETS="x"):
+            env = v.environment(self.root)
+            self.assertFalse(any(n in env for n in ("TRELLIA_BLESS", "TRELLIA_ASSETS", "TRELLIA_C1_TRACE")))
+
+    def test_git_tree(self):
+        actual = self.git("rev-parse", "HEAD^{tree}")
+        v.verify_tree(actual, actual)
+        with self.assertRaises(ValueError):
+            v.verify_tree(actual, "0"*40)
