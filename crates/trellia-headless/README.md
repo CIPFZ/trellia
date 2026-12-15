@@ -23,3 +23,5 @@ assert_eq!(build(), build());
 ```
 
 [用法与边界](../../docs/crates/trellia-headless.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
+
+绘制快照在 UI 前独立复制，保留到下一次推进。连续小帧会释放历史大帧多占的容量，见 [ADR-032](../../docs/decisions/ADR-032-draw-and-image-lifetime.md)。
