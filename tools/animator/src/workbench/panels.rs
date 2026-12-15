@@ -102,7 +102,36 @@ impl Workbench {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     if let Some(doc) = &self.document {
-                        ui.colored_label(MINT, "只读预览");
+                        ui.colored_label(
+                            MINT,
+                            if doc.preview.reviewing() {
+                                "静默回看"
+                            } else if doc.preview.playing() {
+                                "播放中"
+                            } else {
+                                "已暂停"
+                            },
+                        );
+                        if !doc.preview.reviewing()
+                            && let Some(event) = doc.preview.last()
+                        {
+                            match event {
+                                trellia_animation::Event::Marker(id) => {
+                                    ui.colored_label(
+                                        AMBER,
+                                        doc.preview
+                                            .index()
+                                            .cues
+                                            .iter()
+                                            .find(|e| e.id == id)
+                                            .map_or("标记", |e| &e.name),
+                                    );
+                                }
+                                trellia_animation::Event::Complete => {
+                                    ui.colored_label(AMBER, "完成");
+                                }
+                            }
+                        }
                         ui.label(doc.fault.as_deref().unwrap_or("点击部件查看属性"));
                     } else {
                         ui.colored_label(AMBER, "目录浏览");
@@ -129,6 +158,15 @@ impl Workbench {
                     });
                 });
             });
+        if let Some(doc) = &mut self.document {
+            let max = (ui.available_height() - 260.).clamp(110., 460.);
+            Panel::bottom("timeline")
+                .resizable(true)
+                .default_size(194_f32.min(max))
+                .size_range(100.0..=max)
+                .frame(Frame::NONE.fill(PANEL).inner_margin(8))
+                .show(ui, |ui| doc.timeline(ui));
+        }
         let side = Frame::NONE.fill(PANEL).inner_margin(14);
         let right = self.right && (!self.left || width >= 920.);
         if self.left {

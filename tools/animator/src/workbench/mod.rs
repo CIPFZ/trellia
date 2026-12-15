@@ -3,6 +3,7 @@ mod canvas;
 mod character;
 use character::Document;
 mod panels;
+mod timeline;
 use egui::{self, Color32, Context, Event, Id, ImeEvent, Key, Rect, RichText, Ui};
 use std::path::PathBuf;
 use trellia_animator::{Entry, View};
@@ -239,6 +240,14 @@ impl Workbench {
         {
             self.view.zoom_at([0.; 2], 1.25);
         } else if ctx.input(|i| i.modifiers.is_none()) {
+            if let Some(doc) = &mut self.document {
+                if pressed(Key::Space) {
+                    doc.toggle();
+                }
+                if pressed(Key::ArrowLeft) || pressed(Key::ArrowRight) {
+                    doc.step(pressed(Key::ArrowRight));
+                }
+            }
             if pressed(Key::G) {
                 self.grid = !self.grid;
             }
@@ -258,6 +267,9 @@ impl Workbench {
     pub(super) fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let block = self.input(&ctx);
+        if let Some(doc) = &mut self.document {
+            doc.tick(&ctx);
+        }
         self.layout(ui);
         if self.dialog {
             let modal = egui::Modal::new(Id::new("path-dialog"))

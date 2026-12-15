@@ -35,6 +35,7 @@ pub(crate) struct Document {
     pub(crate) canvas: Canvas,
     pub(crate) fault: Option<String>,
     drawing: Drawing,
+    pub(super) timeline: super::timeline::Timeline,
     pub(super) preview: Preview,
     selected: Option<Selection>,
     order: bool,
@@ -51,6 +52,7 @@ impl Document {
         Ok(Self {
             preview,
             drawing,
+            timeline: Default::default(),
             canvas: Canvas::default(),
             fault: None,
             selected: None,
@@ -75,9 +77,10 @@ impl Document {
         if ui.button("适配").clicked() {
             self.fit = true;
         }
-        if ui
-            .selectable_label(self.preview.mirrored(), "镜像")
-            .clicked()
+        if self.preview.status().is_none()
+            && ui
+                .selectable_label(self.preview.mirrored(), "镜像")
+                .clicked()
         {
             let idx = self
                 .preview
@@ -182,8 +185,15 @@ impl Document {
         ui.colored_label(MINT, self.name());
         ui.label(format!(
             "{}   第 {:.2} 格",
-            self.preview.clip().name,
-            self.preview.position() as f64 / 120.
+            if self.preview.status().is_some() {
+                "试演"
+            } else {
+                &self.preview.clip().name
+            },
+            self.preview
+                .status()
+                .map_or(u64::from(self.preview.position()), |s| s.time) as f64
+                / 120.,
         ));
         ui.separator();
         let joint = match self.selected {
@@ -193,6 +203,11 @@ impl Document {
                     return;
                 };
                 ui.heading(format!("{}  #{}", s.name, id));
+                ui.label(format!(
+                    "附件来源  {}",
+                    self.preview
+                        .source(trellia_animation::Property::Attachment(id))
+                ));
                 if let Some(st) = self.pose().slots().iter().find(|v| v.id == id) {
                     ui.label(format!(
                         "{}  ·  透明度 {:.0}%",
@@ -223,6 +238,16 @@ impl Document {
         path.reverse();
         ui.separator();
         ui.colored_label(MINT, path.join("  ›  "));
+        ui.label(format!(
+            "旋转来源  {}",
+            self.preview
+                .source(trellia_animation::Property::Rotation(joint))
+        ));
+        ui.label(format!(
+            "平移来源  {}",
+            self.preview
+                .source(trellia_animation::Property::Translation(joint))
+        ));
         if let Some(t) = self.pose().local(joint) {
             ui.label(format!(
                 "关节 #{joint}\n位置  {:.2}, {:.2}\n旋转  {:.2}°\n缩放  {:.2}, {:.2}",
@@ -290,6 +315,7 @@ impl Document {
         if !interactive || !valid {
             self.cancel();
         }
+        let mut click = false;
         if interactive
             && valid
             && p.ctx().current_pass_index() == 0
@@ -317,6 +343,7 @@ impl Document {
                                     .any(|v| (v.slot, v.attachment) == hit && v.opacity > 0.)
                             {
                                 self.selected = Some(Selection::Slot(hit.0));
+                                click = true;
                             }
                         }
                         Event::PointerMoved(pos)
@@ -331,6 +358,10 @@ impl Document {
                     }
                 }
             });
+        }
+        if click {
+            self.clicked();
+            p.ctx().request_repaint();
         }
         if self.joints {
             for j in &self.preview.index().joints {

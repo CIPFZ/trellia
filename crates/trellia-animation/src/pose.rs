@@ -223,6 +223,9 @@ impl Character {
 }
 
 impl Pose {
+    pub(crate) fn inspect_slots(&mut self) {
+        self.slots.get_or_insert_with(Vec::new);
+    }
     fn clear(&mut self) {
         self.joints.clear();
         self.locals.clear();

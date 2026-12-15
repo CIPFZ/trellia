@@ -4,6 +4,9 @@ use character_player::{
     format::{ClipEntry, Manifest},
 };
 use std::sync::Arc;
+use trellia_animation::{Ack, Cue, Event, MAX_NOTICES, Op, Performer, Player, Status};
+mod live;
+use live::Live;
 use trellia_animation::{Affine2, Character, Error, Pose, Vec2};
 
 /// 当前角色的只读检查实例，替换时连同索引一起丢弃（UC-22）。
@@ -15,6 +18,11 @@ pub struct Preview {
     mirror: bool,
     pose: Pose,
     stage: Pose,
+    player: Option<Player>,
+    live: Option<Live>,
+    playing: bool,
+    restart: bool,
+    last: Option<Event>,
 }
 impl Preview {
     /// 从同次读取的定义和索引进入默认片段（UC-22）。
@@ -35,8 +43,14 @@ impl Preview {
             mirror: false,
             pose: Pose::inspected(),
             stage: Pose::inspected(),
+            playing: false,
+            live: None,
+            player: None,
+            restart: true,
+            last: None,
         };
         this.sample(clip, 0, false)?;
+        this.restart = true;
         Ok(this)
     }
     /// 只读作者数据（UC-30）。
@@ -57,7 +71,10 @@ impl Preview {
     /// 最后成功提交的姿态（UC-21）。
     #[must_use]
     pub fn pose(&self) -> &Pose {
-        &self.pose
+        if let Some(l) = &self.live {
+            return l.display().pose();
+        }
+        self.player.as_ref().map_or(&self.pose, Player::pose)
     }
     /// 是否水平镜像（UC-24）。
     #[must_use]
@@ -77,6 +94,11 @@ impl Preview {
         self.character
             .sample_clip(id, at, placement(mirror), &mut self.stage)?;
         std::mem::swap(&mut self.pose, &mut self.stage);
+        self.live = None;
+        self.playing = false;
+        self.player = None;
+        self.last = None;
+        self.restart = clip != self.clip && at == 0;
         self.clip = clip;
         self.position = at;
         self.mirror = mirror;
@@ -86,3 +108,6 @@ impl Preview {
 fn placement(mirror: bool) -> Affine2 {
     Affine2::from_scale(Vec2::new(if mirror { -1. } else { 1. }, 1.))
 }
+
+#[cfg(test)]
+mod tests;
