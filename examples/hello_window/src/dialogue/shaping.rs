@@ -320,6 +320,32 @@ mod tests {
     }
 
     #[test]
+    fn complex_graphemes_get_safe_ends_only_at_cluster_boundaries() {
+        // 默认字体缺多数字形时由回退或替代字符绘制；安全边界仍须落在扩展字素边界上（ADR-032）。
+        with_ctx(|ctx| {
+            let s = style();
+            let mut m = EguiMeasure::new(ctx, &s);
+            for text in [
+                "e\u{301}\u{302}👍🏽x",
+                "👨\u{200D}👩\u{200D}👧🇨🇳🇯🇵a",
+                "1\u{FE0F}\u{20E3}🏳️\u{200D}🌈b",
+                "क्षत्रिय กำลัง",
+            ] {
+                let ends = super::super::segment::grapheme_ends(text);
+                let safe = m.safe_ends(text, &ends);
+                assert_eq!(safe.last().map(|s| s.byte), Some(text.len()), "{text:?}");
+                let mut prev = (0, 0, 0);
+                for s in &safe {
+                    assert!(ends.contains(&s.byte), "{text:?} 边界 {}", s.byte);
+                    assert!(s.byte > prev.0 && s.glyphs >= prev.1 && s.graphemes > prev.2);
+                    prev = (s.byte, s.glyphs, s.graphemes);
+                }
+                assert_eq!(prev.2 as usize, ends.len());
+            }
+        });
+    }
+
+    #[test]
     fn safe_ends_follow_shaping_and_truncation_keeps_whole_glyphs() {
         with_ctx(|ctx| {
             let s = style();

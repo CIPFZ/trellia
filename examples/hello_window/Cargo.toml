@@ -16,6 +16,8 @@ path = "src/dialogue_main.rs"
 
 [dependencies]
 trellia = { workspace = true, features = ["egui"] }
+# 扩展字素切分（ADR-032）。与 epaint 共用 Cargo.lock 中的同一版本。
+unicode-segmentation = "1.13.3"
 
 [lints]
 workspace = true

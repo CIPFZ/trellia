@@ -1158,6 +1158,7 @@ name = "hello_window"
 version = "0.1.0"
 dependencies = [
  "trellia",
+ "unicode-segmentation",
 ]
 
 [[package]]

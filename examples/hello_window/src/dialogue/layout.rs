@@ -371,6 +371,43 @@ mod tests {
     }
 
     #[test]
+    fn complex_graphemes_survive_wrapping_paging_and_reveal() {
+        // 组合重音、ZWJ 家庭、彩虹旗、区域与标签旗帜、键帽、印度系连字和泰文混排（ADR-032）。
+        let text = "开e\u{301}\u{302}👨\u{200D}👩\u{200D}👧🏳️\u{200D}🌈🇨🇳🇯🇵\
+                    🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}\
+                    1\u{FE0F}\u{20E3}क्षत्रिय กำลัง，“再见”！";
+        let ends = grapheme_ends(text);
+        for width in 1..=12 {
+            for height in [1.0, 2.0, 3.0, f32::INFINITY] {
+                let l = layout(text, width as f32, height, &mut Cells);
+                for line in &l.lines {
+                    assert!(
+                        ends.contains(&line.range.end),
+                        "宽 {width} 行尾 {} 切开了字素",
+                        line.range.end
+                    );
+                }
+                for page in &l.pages {
+                    assert!(page.source.start == 0 || ends.contains(&page.source.start));
+                }
+                // 逐字显示：每个可见终点都在字素边界上，且单调。
+                let mut last = 0;
+                for (p, page) in l.pages.iter().enumerate() {
+                    for shown in 0..=page.graphemes {
+                        let end = l.shown_end(p, shown);
+                        assert!(end >= last && (end == 0 || ends.contains(&end)));
+                        last = end;
+                        // 以该终点重新定位后，已显示的字素不会消失。
+                        let (lp, ls) = l.locate(end);
+                        assert!(l.shown_end(lp, ls) >= end);
+                    }
+                }
+                assert_eq!(last, text.len());
+            }
+        }
+    }
+
+    #[test]
     fn pages_and_anchor_relocation() {
         let text = "一二三四五六七八九十";
         let l = layout(text, 3.0, 2.0, &mut Cells);
