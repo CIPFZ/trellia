@@ -566,6 +566,8 @@ mod window {
     #[test]
     fn resident_log_stays_bounded_over_2000_waves() {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("g3-window-log.txt");
+        // 测试自有的输出路径；播放器只独占新建，重跑前先移走上次的结果。
+        let _ = std::fs::remove_file(&path);
         let options = Options {
             log: Some(path.clone()),
             ..Options::default()

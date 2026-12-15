@@ -18,6 +18,6 @@ $P play   assets/demo/fox
 
 控制：`click`、`trigger=N`、`cancel`、`replace[=N]`、`restart`、`pause`、`resume`、`reset`。预算用 `--budget manifest=..,images=..,side=..,file=..,decoded=..` 调整。
 
-帧增量为空、全为零或控制未按时刻排列时回放立即报错。姿态合成溢出时回放在该帧报错；窗口保留最后正常画面并显示原因。
+`--log` 与 `--capture` 只新建文件：目标已存在时拒绝启动，不覆盖任何已有文件；重复截图请换一个目录。帧增量为空、全为零或控制未按时刻排列时回放立即报错。姿态合成溢出时回放在该帧报错；窗口保留最后正常画面并显示原因。
 
 只需检查与回放时可用 `--no-default-features` 构建，不链接窗口与音频后端。窗口模式一次打开一份目录，换目录请重新启动。

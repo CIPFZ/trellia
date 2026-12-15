@@ -2,11 +2,12 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{LineWriter, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use trellia::{egui, prelude::*};
 use trellia_animation::{Affine2, Control, Cue, Event, Op, Performer, Phase, Verdict};
 
+use crate::output::{self, Created, Reserved};
 use crate::{INSTANCE, Package};
 
 /// 逻辑画面尺寸。
@@ -29,9 +30,9 @@ const RECENT: usize = 6;
 pub struct Options {
     /// 追加的回退字体，用于显示中文名称。缺省只显示 ASCII 文字。
     pub font: Option<PathBuf>,
-    /// 截图验收：按固定脚本推进、截图并写日志后自动关闭。
+    /// 截图验收：按固定脚本推进、截图并写日志后自动关闭。目录中的输出文件须尚不存在。
     pub capture: Option<PathBuf>,
-    /// 完整记录逐行写入的文件。截图模式缺省写到输出目录的 log.txt。
+    /// 完整记录逐行写入的新文件，已存在时拒绝启动。截图模式缺省写到输出目录的 log.txt。
     pub log: Option<PathBuf>,
 }
 impl Options {
@@ -276,20 +277,6 @@ pub fn app(pkg: Package, options: &Options) -> Result<App, String> {
         .evaluate(Show::placement())
         .err()
         .map(|e| e.to_string());
-    let journal = match (&options.log, &options.capture) {
-        (Some(path), _) => Some(path.clone()),
-        (None, Some(dir)) => {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}：{e}", dir.display()))?;
-            Some(dir.join("log.txt"))
-        }
-        (None, None) => None,
-    }
-    .map(|path| {
-        File::create(&path)
-            .map(LineWriter::new)
-            .map_err(|e| format!("{}：{e}", path.display()))
-    })
-    .transpose()?;
     let mut images = Assets::default();
     let handles: Vec<_> = pkg
         .pictures
@@ -322,7 +309,7 @@ pub fn app(pkg: Package, options: &Options) -> Result<App, String> {
         pending: Vec::new(),
         retry: Vec::with_capacity(RETRY_CAP + 4),
         log: Vec::with_capacity(LOG_CAP),
-        journal,
+        journal: None,
         tally: Tally::default(),
         flash: None,
         error,
@@ -335,10 +322,79 @@ pub fn app(pkg: Package, options: &Options) -> Result<App, String> {
         .add_system(Stage::Update, update)
         .add_system(Stage::Render, draw);
     trellia::scene::add_ui_hook(&mut app, panel);
-    if let Some(dir) = &options.capture {
-        capture::enable(&mut app, dir.clone()).map_err(|e| format!("{}：{e}", dir.display()))?;
+    // 输出文件放在最后独占新建，之前的任何失败都不会在磁盘上留下东西。
+    let created = outputs_into(&mut app, options)?;
+    if let Some(dir) = &options.capture
+        && let Err(e) = capture::enable(&mut app)
+    {
+        drop(app);
+        for c in &created {
+            let _ = c.remove_if_untouched();
+        }
+        return Err(format!("{}：{e}", dir.display()));
     }
     Ok(app)
+}
+
+/// 本次启动新建的输出文件，供启动失败时撤销。
+struct Outputs(Vec<Created>);
+
+/// 本次启动新建的输出文件。
+#[must_use]
+pub fn outputs(app: &App) -> Vec<Created> {
+    app.world()
+        .resources
+        .get::<Outputs>()
+        .map(|o| o.0.clone())
+        .unwrap_or_default()
+}
+
+/// 预留截图与日志文件：全部独占新建成功才返回，否则撤销本次已建的。
+fn outputs_into(app: &mut App, options: &Options) -> Result<Vec<Created>, String> {
+    let mut reserved = match &options.capture {
+        Some(dir) => {
+            let mut names: Vec<String> = capture::SHOTS
+                .iter()
+                .map(|s| format!("{}.ppm", s.1))
+                .collect();
+            if options.log.is_none() {
+                names.push(capture::LOG.to_owned());
+            }
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            Some(Reserved::new(dir, &names).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
+    let mut created = reserved.as_ref().map(Reserved::created).unwrap_or_default();
+    let journal = match &options.log {
+        Some(path) => match output::create_new(path) {
+            Ok((file, c)) => {
+                created.push(c);
+                Some(file)
+            }
+            Err(e) => {
+                if let Some(r) = reserved {
+                    r.discard();
+                }
+                return Err(e.to_string());
+            }
+        },
+        None => reserved.as_mut().and_then(|r| r.take(capture::LOG)),
+    };
+    app.world_mut().resources.expect_mut::<Show>().journal = journal.map(LineWriter::new);
+    if let (Some(files), Some(dir)) = (reserved, &options.capture) {
+        app.insert_resource(capture::Files(files, dir.clone()));
+    }
+    app.insert_resource(Outputs(created.clone()));
+    Ok(created)
+}
+
+fn check_font(font: &Path) -> Result<(), String> {
+    match std::fs::metadata(font) {
+        Ok(m) if m.is_file() => Ok(()),
+        Ok(_) => Err(format!("字体 {} 不是文件", font.display())),
+        Err(e) => Err(format!("字体 {}：{e}", font.display())),
+    }
 }
 
 /// 打开窗口播放直到关闭。
@@ -352,7 +408,12 @@ pub fn play(pkg: Package, options: Options) -> Result<(), String> {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     );
+    // 先查字体，再新建输出文件；后端启动失败时只撤销本次新建且仍为空的文件。
+    if let Some(font) = &options.font {
+        check_font(font)?;
+    }
     let app = app(pkg, &options)?;
+    let created = outputs(&app);
     trellia::run_egui(
         app,
         trellia::RunConfig {
@@ -363,7 +424,12 @@ pub fn play(pkg: Package, options: Options) -> Result<(), String> {
             ..Default::default()
         },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        for c in &created {
+            let _ = c.remove_if_untouched();
+        }
+        e.to_string()
+    })
 }
 
 fn update(w: &mut World) {
@@ -538,7 +604,7 @@ mod capture {
     use super::*;
 
     /// 截图时刻、文件名、是否打开诊断面板。
-    const SHOTS: [(u64, &str, bool); 5] = [
+    pub(super) const SHOTS: [(u64, &str, bool); 5] = [
         (1680, "1-blink", false),
         (1800, "2-bell", false),
         (6480, "3-blink", false),
@@ -546,13 +612,18 @@ mod capture {
         (7560, "5-panel", true),
     ];
 
+    /// 截图模式缺省的完整记录文件名。
+    pub(super) const LOG: &str = "log.txt";
+
+    /// 启动时独占新建的截图文件与输出目录。
+    pub(super) struct Files(pub(super) Reserved, pub(super) PathBuf);
+
     pub(super) struct Capture {
-        dir: PathBuf,
         index: usize,
         frames: u32,
     }
 
-    pub(super) fn enable(app: &mut App, dir: PathBuf) -> std::io::Result<()> {
+    pub(super) fn enable(app: &mut App) -> std::io::Result<()> {
         let show = app.world_mut().resources.expect_mut::<Show>();
         // 经同一命中路径点击躯干中心，而不是直接构造触发。
         let Some(&p) = show.performer.pose().parts().first() else {
@@ -566,7 +637,6 @@ mod capture {
         show.advance(0, &[Control::Trigger(t)]);
         go(show, SHOTS[0]);
         app.insert_resource(Capture {
-            dir,
             index: 0,
             frames: 0,
         });
@@ -611,19 +681,25 @@ mod capture {
         };
         c.frames = 0;
         let (_, name, _) = SHOTS[c.index];
-        let path = c.dir.join(format!("{name}.ppm"));
-        let dir = c.dir.clone();
         c.index += 1;
         let index = c.index;
-        let write = || -> std::io::Result<()> {
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-            writeln!(file, "P6\n{} {}\n255", image.width(), image.height())?;
-            for pixel in &image.pixels {
-                file.write_all(&pixel.to_array()[..3])?;
-            }
-            file.flush()
+        // 只写入启动时独占新建的句柄，不按路径重新打开。
+        let files = w.resources.expect_mut::<Files>();
+        let file_name = format!("{name}.ppm");
+        let path = files.1.join(&file_name);
+        let written = match files.0.take(&file_name) {
+            Some(file) => output::write_ppm(
+                file,
+                image.width(),
+                image.height(),
+                image.pixels.iter().map(|p| {
+                    let [r, g, b, _] = p.to_array();
+                    [r, g, b]
+                }),
+            ),
+            None => Err(std::io::Error::other("截图文件已被使用")),
         };
-        if let Err(e) = write() {
+        if let Err(e) = written {
             eprintln!("{}：{e}", path.display());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -639,9 +715,9 @@ mod capture {
             go(show, SHOTS[index]);
             return;
         }
-        // 完整记录已逐行写入 log.txt。
+        // 完整记录已逐行写入。
         if let Some(Err(e)) = show.journal.as_mut().map(std::io::Write::flush) {
-            eprintln!("{}：{e}", dir.join("log.txt").display());
+            eprintln!("完整记录：{e}");
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

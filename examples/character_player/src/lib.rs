@@ -3,6 +3,7 @@
 
 pub mod format;
 pub mod load;
+pub mod output;
 pub mod replay;
 #[cfg(feature = "window")]
 pub mod window;

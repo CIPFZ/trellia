@@ -168,7 +168,7 @@ class Canvas:
         return self.width, self.height
 
 
-def write_png(path, width, height, raw):
+def write_png(path, width, height, raw, mode="wb"):
     def chunk(tag, data):
         body = tag + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
@@ -178,7 +178,7 @@ def write_png(path, width, height, raw):
     png += chunk(b"IDAT", zlib.compress(raw, 9))
     png += chunk(b"IEND", b"")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
+    with open(path, mode) as f:
         f.write(png)
 
 
@@ -367,7 +367,8 @@ def preview(out_dir):
                 raw.extend(p)
                 raw.append(255)
         path = os.path.join(out_dir, f"preview-{name}.png")
-        write_png(path, W, H, bytes(raw))
+        # 预览写到调用者给的目录，只独占新建，已有同名文件时报错而不覆盖。
+        write_png(path, W, H, bytes(raw), mode="xb")
         print(path)
 
 
