@@ -112,3 +112,35 @@ impl Canvas {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hidden_sheet_limit_shrinks_after_preparation() {
+        let ctx = egui::Context::default();
+        let mut group = Canvas::default();
+        let mut images = Assets::default();
+        let keys = [1_u32, 64].map(|width| {
+            images.add(Image {
+                width,
+                height: 1,
+                rgba: vec![255; width as usize * 4],
+            })
+        });
+        let limits = |side| TextureLimits {
+            reported_max_side: Some(side),
+            effective_max_side: side,
+        };
+        assert!(group.prepare(&ctx, limits(32), (&images, &keys)).is_err());
+        assert_eq!(group.resident(), (0, 0));
+        group.prepare(&ctx, limits(64), (&images, &keys)).unwrap();
+        assert_eq!(group.resident(), (2, 260));
+        assert!(group.prepare(&ctx, limits(32), (&images, &keys)).is_err());
+        group.prepare(&ctx, limits(64), (&images, &keys)).unwrap();
+        assert_eq!(group.resident(), (2, 260));
+        drop(group);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+    }
+}

@@ -36,7 +36,9 @@ pub(crate) struct Document {
     pub(crate) fault: Option<String>,
     drawing: Drawing,
     pub(super) timeline: super::timeline::Timeline,
-    pub(super) preview: Preview,
+    pub(crate) preview: Preview,
+    #[cfg(test)]
+    pub(crate) ruler: Rect,
     selected: Option<Selection>,
     order: bool,
     search: String,
@@ -51,6 +53,8 @@ impl Document {
         let drawing = Drawing::new(pkg.pictures, &pkg.attachments);
         Ok(Self {
             preview,
+            #[cfg(test)]
+            ruler: Rect::NOTHING,
             drawing,
             timeline: Default::default(),
             canvas: Canvas::default(),
@@ -278,6 +282,23 @@ impl Document {
             view.pan((-bounds.center().to_vec2() * view.zoom()).into());
         }
         self.fit = false;
+    }
+    pub(super) fn prepare(&mut self, ui: &Ui, device: &CanvasDevice) -> Result<(), String> {
+        let limits = device.limits(ui.ctx()).map_err(|e| format!("{e:?}"))?;
+        self.canvas
+            .prepare(ui.ctx(), limits, self.drawing.resources())
+            .map_err(|e| format!("{e:?}"))?;
+        let mut p = ui.painter_at(Rect::NOTHING);
+        p.set_invisible();
+        self.canvas
+            .paint(
+                &p,
+                limits,
+                Pos2::ZERO,
+                1.,
+                self.drawing.frame(self.preview.pose()),
+            )
+            .map_err(|e| format!("{e:?}"))
     }
     pub(super) fn render(
         &mut self,

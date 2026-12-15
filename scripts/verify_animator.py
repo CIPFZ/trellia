@@ -84,6 +84,7 @@ def isolated(tree, mode):
 
 
 def trees(report, root):
+    checked = {}
     for mode in ("headless","desktop","reader","draw"):
         package = NAME if mode in ("desktop","headless") else "character_player"
         args = ["--frozen","-p",package,"-e","normal","--prefix","none","--format","{p}|{f}"]
@@ -98,6 +99,11 @@ def trees(report, root):
             name = desc.split()[0]
             tree.setdefault(name,set()).update(filter(None,features.removesuffix(" (*)").split(",")))
         isolated(tree,mode)
+        checked[mode] = tree
+    require(set(checked["headless"]) == set(checked["reader"]) | {NAME},
+            "工具无窗口依赖超出读取器")
+    require(set(checked["draw"]) == set(checked["reader"]) | {"trellia-gfx"},
+            "绘制功能引入额外依赖")
 
 
 def executable(rows, package_id):

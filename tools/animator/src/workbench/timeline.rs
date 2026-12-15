@@ -373,6 +373,10 @@ impl Document {
             ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click_and_drag());
         let x0 = r.left() + 144.;
         let area = Rect::from_min_max(egui::pos2(x0, r.top()), r.max);
+        #[cfg(test)]
+        {
+            self.ruler = area;
+        }
         if first
             && let Some(pos) = response
                 .hover_pos()
@@ -592,4 +596,27 @@ mod tests {
         t.last = None;
         assert_eq!(t.delta(30.), 0);
     }
+}
+
+#[test]
+fn dense_rows_keep_neighbours_and_original_keys() {
+    let row = Row {
+        title: String::new(),
+        times: (0..10000).map(|i| i * 10).collect(),
+    };
+    let mut t = Timeline {
+        start: 10000,
+        scale: 0.001,
+        ..Default::default()
+    };
+    let clusters = row.visible(&t, 20.);
+    assert!(clusters.len() < 5);
+    assert_eq!(clusters[0].0, 9990);
+    assert_eq!(clusters.iter().map(|c| c.1).sum::<usize>(), 2003);
+    t.scale = 2.;
+    assert_eq!(
+        row.visible(&t, 20.),
+        [(9990, 1), (10000, 1), (10010, 1), (10020, 1)]
+    );
+    assert_eq!(row.times.len(), 10000);
 }

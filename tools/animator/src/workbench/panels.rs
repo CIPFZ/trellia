@@ -55,8 +55,8 @@ impl Workbench {
                         ui.colored_label(MINT, doc.name());
                         doc.toolbar(ui);
                         if ui.button("关闭角色").clicked() {
-                            self.document = None;
-                            self.view = View::default();
+                            self.close_document();
+                            ui.ctx().request_repaint();
                         }
                     } else {
                         ui.label(RichText::new("只读").color(MINT));

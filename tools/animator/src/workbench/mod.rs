@@ -3,6 +3,7 @@ mod canvas;
 mod character;
 use character::Document;
 mod panels;
+mod resources;
 mod timeline;
 use egui::{self, Color32, Context, Event, Id, ImeEvent, Key, Rect, RichText, Ui};
 use std::path::PathBuf;
@@ -18,6 +19,9 @@ const INK: Color32 = Color32::from_rgb(20, 47, 42);
 pub(super) struct Workbench {
     pub(crate) document: Option<Document>,
     device: trellia_egui::CanvasDevice,
+    retired: Option<Document>,
+    loader: resources::Loader,
+    context: Context,
     root: Option<PathBuf>,
     pub(super) entries: Vec<Entry>,
     pub(super) selected: Option<usize>,
@@ -67,6 +71,9 @@ impl Workbench {
         );
         Self {
             document: None,
+            retired: None,
+            loader: Default::default(),
+            context: ctx.clone(),
             device: Default::default(),
             root: None,
             entries: vec![],
@@ -111,7 +118,9 @@ impl Workbench {
         self.selected = selected;
         self.visible = (0..entries.len()).collect();
         self.entries = entries;
-        self.view = View::default();
+        if self.document.is_none() {
+            self.view = View::default();
+        }
         self.search.clear();
         self.wheel_on_canvas = None;
         self.error = None;
@@ -129,16 +138,11 @@ impl Workbench {
             if self.document.is_some() {
                 Err("请先关闭当前角色再打开其他目录".to_string())
             } else {
-                character_player::inspect(&path, &Default::default())
-                    .map_err(|e| e.to_string())
-                    .and_then(|(p, i)| Document::new(p, i))
-                    .map(|doc| {
-                        self.document = Some(doc);
-                        self.dialog = false;
-                        self.error = None;
-                        self.left = true;
-                        self.right = true;
-                    })
+                self.loader.enqueue(path.clone());
+                self.context.request_repaint();
+                self.dialog = false;
+                self.error = None;
+                Ok(())
             }
         } else {
             self.open(path.clone()).map_err(|e| e.to_string())
@@ -266,6 +270,7 @@ impl Workbench {
 
     pub(super) fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.resources(ui);
         let block = self.input(&ctx);
         if let Some(doc) = &mut self.document {
             doc.tick(&ctx);
