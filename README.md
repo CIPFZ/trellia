@@ -15,6 +15,7 @@ cargo run --locked --release --example lane_demo
 | 无窗口模拟 | `cargo run --locked --example core_counter` |
 | 最小窗口 | `cargo run --locked --example hello_window` |
 | 绘制 1,000 个精灵 | `cargo run --locked --release --example sprites -- --count 1000` |
+| 角色播放器（点击小狐狸挥手） | `cargo run --locked --release -p character_player -- play assets/demo/fox` |
 
 ## 模块
 
