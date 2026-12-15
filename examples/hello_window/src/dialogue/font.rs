@@ -1,4 +1,4 @@
-//! 正文字体：来源、隔离解析与安装（K2“字体从哪里来”，ADR-031 第 11 条）。
+//! 正文字体：来源、预检与安装（K2“字体从哪里来”，ADR-031 第 11 条，ADR-032）。
 //!
 //! 仓库不带字体。显式路径优先，其次环境变量，最后探测常见系统位置。
 
@@ -54,14 +54,24 @@ impl FontSource {
     /// 按“显式 → 环境变量 → 系统位置”选择字体。全部缺失时返回 `None`。对应 UC-25。
     #[must_use]
     pub fn discover(explicit: Option<&str>) -> Option<Self> {
+        Self::requested(explicit).or_else(Self::system)
+    }
+
+    /// 读者明确指定的字体：显式参数优先，其次非空的环境变量。对应 UC-25。
+    #[must_use]
+    pub fn requested(explicit: Option<&str>) -> Option<Self> {
         if let Some(spec) = explicit {
             return Some(Self::parse(spec));
         }
-        if let Ok(spec) = std::env::var(FONT_ENV)
-            && !spec.is_empty()
-        {
-            return Some(Self::parse(&spec));
-        }
+        std::env::var(FONT_ENV)
+            .ok()
+            .filter(|spec| !spec.is_empty())
+            .map(|spec| Self::parse(&spec))
+    }
+
+    /// 第一个存在的常见系统中文字体。对应 UC-25。
+    #[must_use]
+    pub fn system() -> Option<Self> {
         SYSTEM_FONTS
             .iter()
             .map(Path::new)
@@ -133,8 +143,8 @@ pub struct BodyFont {
 }
 
 impl BodyFont {
-    /// 读取并验证：在独立线程中用 epaint 解析该字面，并实际排版 `required` 的每个字符。
-    /// 解析器 panic 视为解析失败（K2 失败路径）。
+    /// 读取并验证：经后端预检 [`trellia::egui_backend::inspect_font`] 在独立线程中解析该字面，
+    /// 并在同一次解析中核对、排版 `required` 的每个字符。解析器 panic 视为解析失败（K2 失败路径）。
     ///
     /// # Errors
     ///
@@ -160,26 +170,20 @@ impl BodyFont {
         let mut data = egui::FontData::from_owned(bytes);
         data.index = source.index;
         let data = Arc::new(data);
-        let probe = data.clone();
-        let text = required.to_owned();
-        let result = std::thread::Builder::new()
-            .name("font-probe".into())
-            .spawn(move || probe_font(&probe, &text))
-            .map_err(|e| e.to_string())
-            .and_then(|h| h.join().map_err(|p| panic_text(p.as_ref())))
-            .and_then(|r| r);
-        let parse = |detail| FontError::Parse {
-            path: source.path.clone(),
-            index: source.index,
-            detail,
-        };
+        // 解析与覆盖检查在后端预检的同一次解析中完成（ADR-032）。
+        let result =
+            trellia::egui_backend::inspect_font(&data, |view| missing_chars(view, required));
         match result {
             Ok(missing) if missing.is_empty() => Ok(Self { data, source }),
             Ok(chars) => Err(FontError::Missing {
                 path: source.path.clone(),
                 chars,
             }),
-            Err(detail) => Err(parse(detail)),
+            Err(detail) => Err(FontError::Parse {
+                path: source.path.clone(),
+                index: source.index,
+                detail,
+            }),
         }
     }
 
@@ -190,33 +194,12 @@ impl BodyFont {
     }
 }
 
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-        .unwrap_or_else(|| "解析器异常终止".into())
-}
-
-// 在探测线程中运行：只用该字面构建字体集，按其字符映射核对必需字符，并整串排版一次以触发
-// 字形读取。epaint 的 `has_glyph` 在单字面族中把“由替代字面提供”与“缺字”混为一谈
-// （替代字面就是该字面本身），因此直接读字符映射。没有任何映射视为解析失败。
-fn probe_font(data: &Arc<egui::FontData>, required: &str) -> Result<Vec<char>, String> {
-    use egui::epaint::text::{FontDefinitions, FontFamily, FontId, Fonts, TextOptions};
-    let mut defs = FontDefinitions::empty();
-    defs.font_data.insert(FONT_NAME.into(), data.clone());
-    defs.families
-        .insert(FontFamily::Proportional, vec![FONT_NAME.into()]);
-    defs.families
-        .insert(FontFamily::Monospace, vec![FONT_NAME.into()]);
-    let mut fonts = Fonts::new(TextOptions::default(), defs);
-    let mut view = fonts.with_pixels_per_point(1.0);
+// 在预检线程中运行：按该字面的字符映射核对必需字符（epaint 的 `has_glyph` 在单字面族中
+// 恒为 false），再整串排版一次以触发字形读取。
+fn missing_chars(view: &mut egui::epaint::text::FontsView<'_>, required: &str) -> Vec<char> {
     let mut missing: Vec<char> = {
-        let mut family = view.fonts.font(&FontFamily::Proportional);
+        let mut family = view.fonts.font(&egui::FontFamily::Proportional);
         let covered = family.characters();
-        if covered.is_empty() {
-            return Err("字体没有可用的字符映射".into());
-        }
         required
             .chars()
             .filter(|c| !c.is_whitespace() && !c.is_control() && !is_format(*c))
@@ -227,10 +210,10 @@ fn probe_font(data: &Arc<egui::FontData>, required: &str) -> Result<Vec<char>, S
     missing.dedup();
     let _ = view.layout_no_wrap(
         required.to_owned(),
-        FontId::proportional(16.0),
+        egui::FontId::proportional(16.0),
         egui::Color32::WHITE,
     );
-    Ok(missing)
+    missing
 }
 
 // 组合附加符号、ZWJ、变体选择符等不单独要求字形。
