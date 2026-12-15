@@ -7,7 +7,7 @@
 //! 在 [`WATCHDOG`] 内没有结束（窗口被遮挡、事件循环停止出帧），都以退出码 3 结束。
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use trellia::egui::{self, ColorImage, Event, Key, Modifiers, UserData, ViewportCommand};
@@ -144,7 +144,7 @@ pub fn watchdog(limit: Duration) -> Sender<()> {
     std::thread::Builder::new()
         .name("capture-watchdog".into())
         .spawn(move || {
-            if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+            if expired(&rx, limit) {
                 eprintln!(
                     "capture: {} 秒内脚本没有结束（窗口可能停止重绘）",
                     limit.as_secs()
@@ -154,6 +154,11 @@ pub fn watchdog(limit: Duration) -> Sender<()> {
         })
         .expect("启动截图看门狗线程");
     alive
+}
+
+/// 等待发送端丢弃；超过 `limit` 仍未丢弃时返回 true。
+fn expired(rx: &Receiver<()>, limit: Duration) -> bool {
+    matches!(rx.recv_timeout(limit), Err(RecvTimeoutError::Timeout))
 }
 
 fn advance(world: &mut World, ctx: &egui::Context) -> Result<(), String> {
@@ -355,8 +360,12 @@ mod tests {
     }
 
     #[test]
-    fn watchdog_stays_quiet_once_finished() {
-        // 发送端丢弃即视为结束，看门狗线程退出而不结束进程。
-        drop(watchdog(Duration::from_millis(1)));
+    fn watchdog_expires_only_while_the_script_is_alive() {
+        // 发送端仍在、从不发送：必然超时。
+        let (alive, rx) = mpsc::channel::<()>();
+        assert!(expired(&rx, Duration::from_millis(1)));
+        // 发送端已丢弃（脚本结束）：立即返回，不计超时。
+        drop(alive);
+        assert!(!expired(&rx, Duration::from_secs(3600)));
     }
 }
