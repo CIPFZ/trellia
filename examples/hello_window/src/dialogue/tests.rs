@@ -1157,3 +1157,37 @@ fn report_write_errors_are_reported() {
     std::fs::create_dir_all(dir.join("taken/replay_main.log")).unwrap();
     assert!(write_report(&dir.join("taken"), "replay_main.log", "轨迹").is_err());
 }
+
+#[test]
+fn digits_and_cjk_share_a_baseline_in_ui_text() {
+    let Some(font) = real_font() else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    ctx.set_fonts(super::font::definitions(Some(&font)));
+    ctx.run_ui(RawInput::default(), |_| {})
+        .textures_delta
+        .clear();
+    // 设置窗口与计数文字用默认比例族；正文用正文字体族。两者的数字与汉字都应落在同一基线上。
+    for family in [
+        egui::FontFamily::Proportional,
+        egui::FontFamily::Name(super::font::BODY_FAMILY.into()),
+    ] {
+        for size in [14.0, 22.0, 40.0] {
+            let galley = ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "排版 3 次 命中 4162".into(),
+                    egui::FontId::new(size, family.clone()),
+                    egui::Color32::WHITE,
+                )
+            });
+            let row = &galley.rows[0].row;
+            let base = |c: char| row.glyphs.iter().find(|g| g.chr == c).unwrap().pos.y;
+            let drift = (base('3') - base('排')).abs();
+            assert!(
+                drift <= 0.5,
+                "{family:?} {size}: 数字与汉字基线相差 {drift}"
+            );
+        }
+    }
+}

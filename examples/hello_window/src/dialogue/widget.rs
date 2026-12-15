@@ -874,26 +874,46 @@ fn draw_choices(
                     ),
                     StrokeKind::Inside,
                 );
-                // 焦点不只靠颜色：另有前缀记号。
-                if focused {
+                // 字形墨迹在框内垂直居中：行盒含字体的下沉与行距，按行盒居中会整体偏上。
+                let galleys: Vec<_> = layout
+                    .lines
+                    .iter()
+                    .map(|l| {
+                        let piece = &option.label[l.range.clone()];
+                        let g = a.fonts_mut(|f| f.layout_job(line_job(piece, &style)));
+                        (g, l.pitch)
+                    })
+                    .collect();
+                let ink = |g: &Galley| {
+                    let b = g.mesh_bounds;
+                    if b.is_finite() {
+                        (b.min.y, b.max.y)
+                    } else {
+                        (0.0, g.size().y)
+                    }
+                };
+                let above: f32 = galleys.iter().rev().skip(1).map(|g| g.1).sum();
+                let top = galleys.first().map_or(0.0, |g| ink(&g.0).0);
+                let bottom = above + galleys.last().map_or(0.0, |g| ink(&g.0).1);
+                let mut ly = ((rect.center().y - (top + bottom) / 2.0) * ppp).round() / ppp;
+                // 焦点不只靠颜色：另有前缀记号，与首行墨迹垂直居中。
+                if focused && let Some((first, _)) = galleys.first() {
+                    let (t, b) = ink(first);
                     painter.text(
-                        Pos2::new(rect.left() + 4.0, rect.top() + geo.pad / 2.0),
-                        Align2::LEFT_TOP,
+                        Pos2::new(rect.left() + 4.0, ly + (t + b) / 2.0),
+                        Align2::LEFT_CENTER,
                         "▶",
                         FontId::new(style.size * 0.7, style.family.clone()),
                         Color32::from_rgb(255, 210, 120),
                     );
                 }
-                let mut ly = rect.top() + geo.pad / 2.0;
-                for l in &layout.lines {
-                    let piece = &option.label[l.range.clone()];
-                    let g = a.fonts_mut(|f| f.layout_job(line_job(piece, &style)));
+                for (g, pitch) in galleys {
                     painter.galley(
                         Pos2::new(rect.left() + geo.pad + 12.0, ly),
                         g,
                         Color32::WHITE,
                     );
-                    ly += l.pitch;
+                    ly += pitch;
                 }
                 let id = Id::new(("trellia-dialogue-choice", visit, option.id));
                 a.interact(rect, id, Sense::CLICK).widget_info(|| {

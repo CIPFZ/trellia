@@ -221,7 +221,10 @@ fn is_format(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF)
 }
 
-/// 构建字体定义：保留默认比例与等宽族，末尾追加中文字体；另建正文字体族，中文字体在前。
+/// 构建字体定义：比例族与正文字体族都以中文字体在前、默认字体在后，等宽族末尾追加中文字体。
+///
+/// epaint 把回退字面的字形在主字面行高内居中，而不是对齐基线。中文字体作回退时，设置窗口与
+/// 计数文字里的汉字比数字高出约 0.2 个字号，因此比例族也让中文字体承担数字与拉丁字母。
 pub(crate) fn definitions(font: Option<&BodyFont>) -> egui::FontDefinitions {
     let mut defs = egui::FontDefinitions::default();
     let defaults = defs
@@ -232,12 +235,14 @@ pub(crate) fn definitions(font: Option<&BodyFont>) -> egui::FontDefinitions {
     let mut body = Vec::new();
     if let Some(font) = font {
         defs.font_data.insert(FONT_NAME.into(), font.data.clone());
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            defs.families
-                .entry(family)
-                .or_default()
-                .push(FONT_NAME.into());
-        }
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, FONT_NAME.into());
+        defs.families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push(FONT_NAME.into());
         body.push(FONT_NAME.to_owned());
     }
     body.extend(defaults);
@@ -306,14 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn definitions_keep_default_order_and_add_body_family() {
+    fn definitions_put_body_font_first_and_keep_default_fallbacks() {
         let defaults = egui::FontDefinitions::default();
         let font = BodyFont::from_bytes(default_font_bytes(), src("u.ttf"), "a").unwrap();
         let defs = definitions(Some(&font));
         let prop = &defs.families[&egui::FontFamily::Proportional];
+        assert_eq!(prop[0], FONT_NAME);
         assert_eq!(
-            prop[..prop.len() - 1],
+            prop[1..],
             defaults.families[&egui::FontFamily::Proportional]
+        );
+        let mono = &defs.families[&egui::FontFamily::Monospace];
+        assert_eq!(
+            mono[..mono.len() - 1],
+            defaults.families[&egui::FontFamily::Monospace]
         );
         let body = &defs.families[&egui::FontFamily::Name(BODY_FAMILY.into())];
         assert_eq!(body[0], FONT_NAME);
