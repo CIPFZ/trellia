@@ -14,7 +14,9 @@ pub use clock::{Event, Notice, Player};
 pub use definition::{Attachment, Curve, Definition, Joint, Key, Marker, Slot, Step, Transform};
 pub use glam::{Affine2, Vec2};
 pub use model::{Clip, Interaction, Model, Property, Response, Track};
-pub use performer::{Ack, Advance, Control, Cue, Layer, Op, Performer, Phase, Status, Verdict};
+pub use performer::{
+    Ack, Advance, Control, Cue, Frame, Layer, Op, Performer, Phase, Status, Verdict,
+};
 pub use pose::{Part, Pose};
 
 /// 每秒整数时间单位数（F5）。

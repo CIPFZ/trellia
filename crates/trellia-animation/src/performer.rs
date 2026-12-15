@@ -122,6 +122,17 @@ pub struct Advance<'a> {
     pub acks: &'a [Ack],
 }
 
+/// 一次成功推进并在候选状态上求得姿态的结果（G3.4）。
+#[derive(Clone, Copy, Debug)]
+pub struct Frame<'a> {
+    /// 按演出时间、层序与片段内顺序排列的通知。
+    pub cues: &'a [Cue],
+    /// 按输入顺序的控制结果。
+    pub acks: &'a [Ack],
+    /// 与上述通知一起提交的姿态。
+    pub pose: &'a Pose,
+}
+
 /// 只读诊断（G3.2）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Status {
@@ -265,6 +276,8 @@ pub struct Performer {
     overrides: Vec<Option<usize>>,
     order: Option<Vec<usize>>,
     pose: Pose,
+    /// 候选姿态，成功后与 pose 交换，失败时丢弃。
+    staged: Pose,
     cues: Vec<Cue>,
     acks: Vec<Ack>,
 }
@@ -355,6 +368,7 @@ impl Performer {
             work,
             order: None,
             pose: Pose::default(),
+            staged: Pose::default(),
             cues: Vec::new(),
             acks: Vec::new(),
         })
@@ -427,38 +441,121 @@ impl Performer {
 
     /// 求当前姿态。不消耗时间、不交付通知，可在多遍布局中重复调用（ADR-035）。
     /// # Errors
-    /// 放置或合成非有限时拒绝输出。
+    /// 放置或合成非有限时拒绝输出，[Self::pose] 保持上次成功的姿态。
     pub fn evaluate(&mut self, placement: Affine2) -> Result<&Pose, Error> {
-        if !placement.is_finite() {
-            return Err(Error::Invalid("放置变换无效".into()));
-        }
         let state = self.state;
-        self.compose(&state);
-        self.character.world(
-            &self.work.current,
-            placement,
-            &mut self.pose,
-            &self.overrides,
-            self.order.as_deref(),
-        )?;
+        self.stage(&state, placement)?;
+        std::mem::swap(&mut self.pose, &mut self.staged);
         Ok(&self.pose)
     }
 
-    /// 推进非负演出增量并按时刻处理有序控制（ADR-035）。
-    /// 全部成功才提交两层时钟、代次、过渡和已消费序号。
+    /// 最近一次成功求得并提交的姿态，供绘制与拾取（ADR-035）。尚未求值时为空。
+    #[must_use]
+    pub fn pose(&self) -> &Pose {
+        &self.pose
+    }
+
+    /// 在候选状态上求姿态写入暂存缓冲，不改动已提交的状态与姿态。
+    fn stage(&mut self, state: &State, placement: Affine2) -> Result<(), Error> {
+        if !placement.is_finite() {
+            return Err(Error::Invalid("放置变换无效".into()));
+        }
+        self.compose(state);
+        let result = self.character.world(
+            &self.work.current,
+            placement,
+            &mut self.staged,
+            &self.overrides,
+            self.order.as_deref(),
+        );
+        result.map_err(|e| match e {
+            Error::Invalid(m) => Error::Invalid(format!("时刻 {} 的姿态：{m}", state.time)),
+            other => other,
+        })
+    }
+
+    /// 推进非负演出增量并按时刻处理有序控制（ADR-035）。不求姿态，供只需逻辑结果的调用方。
+    /// 全部成功才提交两层时钟、代次、过渡和已消费序号。需要画面时用 [Self::advance_with_pose]。
     /// # Errors
     /// 控制越界、逆序或属于其他实例时返回 Invalid；时间溢出返回 Overflow；
     /// 通知超过 [MAX_NOTICES] 返回 TooManyNotices，可按时间拆分重试。失败时状态与姿态不变。
     pub fn advance(&mut self, dt: u64, ops: &[Op]) -> Result<Advance<'_>, Error> {
+        self.commit(dt, ops, true, None)?;
+        Ok(Advance {
+            cues: &self.cues,
+            acks: &self.acks,
+        })
+    }
+
+    /// 与 [Self::advance] 相同，另在候选状态上用实际放置求姿态（ADR-035）。
+    /// 时钟、代次、已消费序号、回执、通知与姿态只在姿态有限时一起提交；
+    /// 失败时什么都不交付，[Self::pose] 仍是上次画面，可携原输入重试。
+    /// # Errors
+    /// 同 advance，另有放置无效或合成溢出。
+    pub fn advance_with_pose(
+        &mut self,
+        dt: u64,
+        ops: &[Op],
+        placement: Affine2,
+    ) -> Result<Frame<'_>, Error> {
+        self.commit(dt, ops, true, Some(placement))?;
+        Ok(Frame {
+            cues: &self.cues,
+            acks: &self.acks,
+            pose: &self.pose,
+        })
+    }
+
+    /// 与 [Self::advance] 相同的状态推进，但不生成也不计数通知，用于回看与静默重演（ADR-035）。
+    /// # Errors
+    /// 同 advance，通知预算除外。
+    pub fn rehearse(&mut self, dt: u64, ops: &[Op]) -> Result<(), Error> {
+        self.commit(dt, ops, false, None)?;
+        self.acks.clear();
+        Ok(())
+    }
+
+    /// 静默预览：同 [Self::rehearse]，姿态有限才提交状态与姿态（ADR-035）。
+    /// # Errors
+    /// 同 rehearse，另有放置无效或合成溢出。
+    pub fn rehearse_with_pose(
+        &mut self,
+        dt: u64,
+        ops: &[Op],
+        placement: Affine2,
+    ) -> Result<&Pose, Error> {
+        self.commit(dt, ops, false, Some(placement))?;
+        self.acks.clear();
+        Ok(&self.pose)
+    }
+
+    /// 计划、校验，再按需在候选状态上求姿态；任何一步失败都不改动已提交内容。
+    fn commit(
+        &mut self,
+        dt: u64,
+        ops: &[Op],
+        notify: bool,
+        placement: Option<Affine2>,
+    ) -> Result<(), Error> {
         self.cues.clear();
         self.acks.clear();
-        match self.run(dt, ops, true) {
+        let mut result = self.run(dt, ops, notify);
+        if let (Ok(state), Some(placement)) = (&result, placement) {
+            let state = *state;
+            if let Err(e) = self.stage(&state, placement) {
+                result = Err(e);
+            }
+        }
+        match result {
             Ok(state) => {
                 self.state = state;
-                Ok(Advance {
-                    cues: &self.cues,
-                    acks: &self.acks,
-                })
+                if placement.is_some() {
+                    std::mem::swap(&mut self.pose, &mut self.staged);
+                }
+                if !notify {
+                    self.cues.clear();
+                }
+                Ok(())
             }
             Err(e) => {
                 self.cues.clear();
@@ -466,19 +563,6 @@ impl Performer {
                 Err(e)
             }
         }
-    }
-
-    /// 与 [Self::advance] 相同的状态推进，但不生成也不计数通知，用于回看与静默重演（ADR-035）。
-    /// # Errors
-    /// 同 advance，通知预算除外。
-    pub fn rehearse(&mut self, dt: u64, ops: &[Op]) -> Result<(), Error> {
-        self.cues.clear();
-        self.acks.clear();
-        let result = self.run(dt, ops, false);
-        self.cues.clear();
-        self.acks.clear();
-        self.state = result?;
-        Ok(())
     }
 
     fn interaction(&self) -> &InteractionDef {

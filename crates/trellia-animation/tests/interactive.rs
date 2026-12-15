@@ -1211,3 +1211,123 @@ fn malformed_models_report_character_clip_object_and_key() {
     );
     rejects(|m| m.clips.clear(), "至少需要一个动作片段");
 }
+
+/// 复核用例：待机的躯干在 1,680 缩放为 1，到 1,800 线性升到 peak。
+fn swelling(peak: f32) -> std::sync::Arc<Character> {
+    let mut m = fox();
+    m.clips[0].tracks.push(Track::Scale {
+        joint: TORSO,
+        keys: vec![
+            key(0, Vec2::ONE),
+            key(1680, Vec2::ONE),
+            key(1800, Vec2::new(peak, 1.)),
+        ],
+    });
+    Character::build(m).unwrap()
+}
+
+fn bell_count(cues: &[Cue]) -> usize {
+    cues.iter()
+        .filter(|c| c.layer == Layer::Response && c.event == Event::Marker(BELL))
+        .count()
+}
+
+#[test]
+fn pose_overflow_commits_nothing_and_keeps_the_last_picture() {
+    let mut p = Performer::new(swelling(1e38), 7).unwrap();
+    let id = Affine2::IDENTITY;
+    let start = p
+        .advance_with_pose(0, &[op(1, 0, Control::Trigger(CLICK))], id)
+        .unwrap();
+    assert_eq!(start.acks[0].verdict, Verdict::Accepted);
+    assert_eq!(start.pose.parts().len(), 4);
+    p.advance_with_pose(1680, &[], id).unwrap();
+    let (status, picture) = (p.status(), p.pose().clone());
+    let hit = p.pose().hit(Vec2::new(0., -200.));
+    assert!(hit.is_some());
+    // 1,800 合成溢出：时钟、代次、已消费序号、回执、通知与画面都不提交。
+    let retry = [op(2, 1700, Control::Trigger(CLICK))];
+    for _ in 0..2 {
+        let e = p.advance_with_pose(120, &retry, id).unwrap_err();
+        assert!(e.to_string().contains("溢出"), "{e}");
+        assert_eq!(p.status(), status);
+        assert_eq!(p.pose(), &picture);
+        assert_eq!(p.pose().hit(Vec2::new(0., -200.)), hit);
+    }
+    // 同一输入换一个让结果有限的放置即可成功，铃声与回执恰好交付一次。
+    let tiny = Affine2::from_scale(Vec2::splat(1e-30));
+    let out = p.advance_with_pose(120, &retry, tiny).unwrap();
+    assert_eq!(bell_count(out.cues), 1);
+    assert_eq!(out.acks.len(), 1);
+    assert_eq!(out.acks[0].seq, 2);
+    assert_eq!(p.status().time, 1800);
+    let again = p.advance_with_pose(0, &retry, tiny).unwrap();
+    assert!(again.acks.iter().all(|a| a.verdict != Verdict::Accepted));
+    assert_eq!(bell_count(again.cues), 0, "序号 2 已消费，不会重复交付");
+}
+
+#[test]
+fn same_character_overflows_only_under_some_placements() {
+    let c = swelling(1e34);
+    let mut near = Performer::new(c.clone(), 7).unwrap();
+    let mut far = Performer::new(c, 7).unwrap();
+    let id = Affine2::IDENTITY;
+    let big = Affine2::from_scale(Vec2::splat(1e5));
+    let click = [op(1, 0, Control::Trigger(CLICK))];
+    near.advance_with_pose(1680, &click, id).unwrap();
+    far.advance_with_pose(1680, &click, big).unwrap();
+    let out = near.advance_with_pose(120, &[], id).unwrap();
+    assert_eq!(bell_count(out.cues), 1);
+    let before = (far.status(), far.pose().clone());
+    assert!(far.advance_with_pose(120, &[], big).is_err());
+    assert_eq!((far.status(), far.pose().clone()), before);
+    // 放置恢复正常后补上同一段时间，铃声只交付一次。
+    let out = far.advance_with_pose(120, &[], id).unwrap();
+    assert_eq!(bell_count(out.cues), 1);
+    assert_eq!(near.pose(), far.pose());
+    assert_eq!(
+        bell_count(far.advance_with_pose(1, &[], id).unwrap().cues),
+        0
+    );
+}
+
+#[test]
+fn pure_paths_and_silent_preview_respect_the_pose_boundary() {
+    let id = Affine2::IDENTITY;
+    // 纯推进不求姿态，逻辑照常；求值失败时保留上次画面。
+    let mut p = Performer::new(swelling(1e38), 7).unwrap();
+    p.advance(1680, &[op(1, 0, Control::Trigger(CLICK))])
+        .unwrap();
+    let picture = p.evaluate(id).unwrap().clone();
+    assert_eq!(bell_count(p.advance(120, &[]).unwrap().cues), 1);
+    assert!(p.evaluate(id).is_err());
+    assert_eq!(p.pose(), &picture);
+    assert_eq!(p.status().time, 1800);
+    // 静默预览：失败不提交，成功不交付通知。
+    let mut q = Performer::new(swelling(1e38), 7).unwrap();
+    q.rehearse_with_pose(1680, &[op(1, 0, Control::Trigger(CLICK))], id)
+        .unwrap();
+    assert_eq!(q.pose(), &picture);
+    let before = q.status();
+    assert!(q.rehearse_with_pose(120, &[], id).is_err());
+    assert_eq!((q.status(), q.pose()), (before, &picture));
+    let tiny = Affine2::from_scale(Vec2::splat(1e-30));
+    q.rehearse_with_pose(120, &[], tiny).unwrap();
+    assert_eq!(q.status().time, 1800);
+    assert!(q.advance(1, &[]).unwrap().cues.is_empty());
+    // 与无溢出的同一份角色相比，带姿态与纯推进得到相同的状态与通知。
+    let c = Character::build(fox()).unwrap();
+    let (mut a, mut b) = (
+        Performer::new(c.clone(), 7).unwrap(),
+        Performer::new(c, 7).unwrap(),
+    );
+    for (i, dt) in [0u64, 1800, 1, 3599, 1800, 2400].into_iter().enumerate() {
+        let ops = [op(i as u64 + 1, a.status().time, Control::Trigger(CLICK))];
+        let x: Vec<Cue> = a.advance(dt, &ops).unwrap().cues.to_vec();
+        let y = b.advance_with_pose(dt, &ops, id).unwrap();
+        assert_eq!(x, y.cues);
+        let pose = y.pose.clone();
+        assert_eq!(a.evaluate(id).unwrap(), &pose);
+        assert_eq!(a.status(), b.status());
+    }
+}
