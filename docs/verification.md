@@ -16,7 +16,7 @@ python3 -B scripts/verify.py full --base "$BASE"
 
 | 入口 | 范围 |
 |---|---|
-| `check` | 允许未提交改动。运行验证器自测、格式、全目标 Clippy、零警告文档、Debug 全工作区测试。Linux、macOS 增加 R1～R5 |
+| `check` | 允许未提交改动。运行验证器自测、G2 逐位对照、格式、全目标 Clippy、零警告文档、Debug 全工作区测试。Linux、macOS 增加 R1～R5 |
 | `pr` | 含上项。对干净提交比较两端 Debug 和 Release 测试，核对保护文件、回放、golden、独立库、功能组合、正常依赖树、Release 示例、模块文档和脚本。需要 Bash 和 zsh |
 | `full` | 含 `pr`。macOS 另跑 A2 驱动自测、E1 唤醒和 E2 恢复双构建、E3 微测量、G1 计时和分配探针。其他平台标出缺少的 Mac 证据。可指定必需的专项 |
 | `stage1` | 在临时检出运行第一阶段原脚本，独立于当前回归 |
@@ -30,6 +30,7 @@ python3 -B scripts/verify.py full --base "$BASE"
 - `PASS` 表示实际完成，`FAIL` 表示验证失败，`BLOCKED` 表示缺条件，`NOT_REQUESTED` 表示未请求。必需检查缺条件、报告不完整或进程异常均不能通过。缺少 runner 时没有有效的本轮结果。
 - `pr` 和 `full` 用临时 Git worktree 枚举基线，候选运行全部用例。按包、目标类型、目标名和测试路径计重。文档测试保留来源、所属项和 `compile_fail` 等类型，忽略行号。检查缺失、忽略、过滤和未完成。迁移优先保留旧入口，确需移除时单列原身份、替代覆盖和评审依据。详见 [ADR-033](decisions/ADR-033-verification.md)。
 - 保护 `tests/stage1.sha256`、`tests/tests.txt`、`tests/trace.gz` 和种子 42 快照。执行前后按目标提交核对。回放单线程按 1,800 步和 4,000 步顺序逐行比较。所有入口清除 `TRELLIA_BLESS`。禁止用候选重写预期。
+- 三平台的 `check`、`pr` 和 `full` 都在 Debug、Release 各执行一次 G2 对照。临时检出只把动画库的 `src` 还原到 `812fbc99106ce2b3030072bdbfd36b5d4cc6ab22`，两边使用同一份 `g2_compat`、工具链、清单、锁文件与构建配置，分别构建。`G2_COMPAT_DUMP` 的两份输出必须各为 45,593 字节并逐字节相等。摘要中的 SHA-256 仅用于核对当轮结果。缺少参考提交、探针失败、输出不完整均不能通过。普通 `cargo test` 只需源码和依赖缓存。
 - 三平台基础检查按 [ADR-037](decisions/ADR-037-animator-host.md) 核对 Animator 所在目录、默认成员集合、反向依赖与桌面功能。单独检查无默认功能库的依赖树并执行测试，再核实桌面 Release 产物。工作区测试中的 egui 输入、DPI、重排和空闲请求检查不代表实机画面、系统唤醒或 GPU 成本。
 - 每个引擎库的 README 和 `docs/crates` 下的模块指南限 50 行，至少一个非空、无重复的 `rust` 围栏示例。示例用对应库及其直接依赖编译，改动后还要用新库复验旧文档调用。
 - CI 在 Windows 和 macOS 运行 `check`，Linux 运行包含基础检查的 `pr`。PR 用事件基线和试合并，main 推送用前后提交。合入时对照两份 Job Summary 的树 ID。已知验收树时加 `--expected-tree <树 ID>` 强制核对。树不同须重验相关专项。推送前序提交缺失时不能通过比较。

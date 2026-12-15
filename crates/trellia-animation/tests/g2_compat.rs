@@ -1,4 +1,4 @@
-//! ADR-035：锁定 G2 旧入口的逐位输出。指纹在 G2 原实现上生成，重构后必须保持不变。
+//! ADR-035：离线验证旧入口语义和逐位可重复性。verify_g2.py 用同一探针对照固定 G2。
 use std::f32::consts::FRAC_PI_2;
 use std::fmt::Write;
 use trellia_animation::*;
@@ -310,14 +310,7 @@ fn errors(log: &mut String) {
     write!(log, "{:?}", Character::compile(d).err()).unwrap();
 }
 
-fn fnv(text: &str) -> u64 {
-    text.bytes().fold(0xcbf29ce484222325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-    })
-}
-
-#[test]
-fn g2_outputs_are_bit_identical() {
+fn trace() -> String {
     let mut log = String::new();
     script(&mut log, base(true));
     script(&mut log, base(false));
@@ -330,16 +323,32 @@ fn g2_outputs_are_bit_identical() {
         &mut log,
         p.advance(MAX_NOTICES as u64 - 1).map(|n| &n[n.len() - 1..]),
     );
+    log
+}
+
+#[test]
+fn g2_outputs_are_bit_identical() {
+    let log = trace();
     if let Some(path) = std::env::var_os("G2_COMPAT_DUMP") {
         std::fs::write(path, &log).unwrap();
     }
-    assert_eq!((log.len(), fnv(&log)), EXPECTED, "G2 旧入口输出发生变化");
+    // 同一构建重复执行必须逐位相等。跨版本逐位比较由验证器完成，无需单测读取 Git。
+    assert_eq!(log.len(), 45_593);
+    assert!(log == trace(), "相同构建重复执行 G2 探针的结果不一致");
+    let (looped, once) = log.split_once(";s0|").unwrap();
+    for run in [looped, once] {
+        assert_eq!(run.matches('@').count(), 52);
+        assert!(run.contains("s1800|55:9"));
+        assert!(run.contains("s3600|66:11"));
+        assert!(run.contains("s6000|66:11"));
+        assert!(run.contains("<4 0 1800 Marker(2)><4 0 1800 Marker(5)>@0:1800 "));
+        assert!(run.contains("kErr(Invalid(\"定位时刻 7201 越界\"))"));
+    }
+    assert!(looped.contains("<6 0 7199 Marker(4)><6 1 0 Marker(1)>"));
+    assert!(!looped.contains("Complete>"));
+    assert!(once.contains("<6 0 7200 Marker(4)><6 0 7200 Complete>@0:7200 "));
+    assert_eq!(once.matches("Complete>").count(), 4);
+    assert_eq!(once.matches("falseInvalid(").count(), 28);
+    assert_eq!(once.matches("trueInvalid(").count(), 28);
+    assert!(once.ends_with("!TooManyNotices<1 4095 0 Marker(1)>"));
 }
-
-/// 均在 G2 原实现（812fbc9 的 trellia-animation）上生成。优化级别改变浮点代码生成，
-/// 原实现在 Debug 与 Release 下的位模式本就不同，故两种构建各锁一份。
-const EXPECTED: (usize, u64) = if cfg!(debug_assertions) {
-    (45593, 10854451317678546168)
-} else {
-    (45593, 4355956614623034463)
-};

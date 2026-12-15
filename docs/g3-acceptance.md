@@ -2,7 +2,7 @@
 
 2026-12-15 · [ADR-035](decisions/ADR-035-interactive-character-runtime.md) · [ADR-036](decisions/ADR-036-character-directory-and-player.md) · [复跑](../scripts/g3/README.md)
 
-主线验收基线 `ddc4a58`。计时对照采用 G2 合入点 `812fbc9`，两者的 trellia-animation 内容一致。候选代码与探针为 `5cf360c`。macOS 27.2.1 arm64（Apple M6，32 GiB），rustc 1.100.1，锁定依赖，Release 默认优化。数值来自实际运行，不由表格推算。
+PR #12 主线验收基线 `1c70f31`。计时对照采用 G2 合入点 `812fbc9`，两者的 trellia-animation 内容一致。性能采样代码与探针为 `5cf360c`。macOS 27.2.1 arm64（Apple M6，32 GiB），rustc 1.100.1，锁定依赖，Release 默认优化。数值来自实际运行，不由表格推算。
 
 ## 行为
 
@@ -11,7 +11,7 @@
 | 挥手表 | `interactive::wave_table_matches_g3_acceptance`；播放器 `replay::wave_table_from_the_published_directory` 读真实目录 | 十行全部在 0.0001 内，铃声 1、完成 1 |
 | 分段 | 7,920 一步、30/60/144 Hz、不规则、多次零增量，纯求值与播放器各一套 | 共同采样点逐字相同，提示序列相同 |
 | A1 | `instances_share_the_character_and_stay_independent` | 通过 |
-| A2 | `g2_compat` 逐位指纹（45,593 行）与 `clips::g2_clip_through_old_and_new_compilation_is_identical` | 通过，指纹与 G2 实现一致 |
+| A2 | `g2_compat` 同配置逐位对照（45,593 字节）与 `clips::g2_clip_through_old_and_new_compilation_is_identical` | 按平台和构建模式独立验证，见[验证说明](verification.md) |
 | A3～A4 | `layers_pass_through…`、`hand_calculated_blend_values`、`rotation_turns…`、`negative_scale…` | 20°、0°；350°→370° 与反向多圈保持圈数 |
 | A5 | `interruptions_decide_the_bell_once`；播放器 `cancels_and_reentry_through_the_player` | 1680、1800、1920 取消铃声 0、0、1，均不完成；同刻重复点击响一次 |
 | A6～A7 | `end_marker_then_complete…`、`return_window_ignores…` | 末端标记先于完成；淡回中点击 Busy，7920 可触发；替换从当前 10° 起步（进入 400），样例进入 0 时直接取新首键 |
