@@ -36,3 +36,24 @@ fn listing_is_ordered_and_does_not_parse_or_write_files() {
     assert_eq!(std::fs::read(&file).unwrap(), b"not a character");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn portable_fox_index_and_silent_sampling() {
+    use trellia_animation::{Affine2, Pose};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox");
+    let (p, index) = character_player::inspect(&dir, &Default::default()).unwrap();
+    assert_eq!(index.joints[2].parent, Some(2));
+    assert_eq!(index.slots[2].attachments[0].anchor, (34., 56.));
+    assert_eq!(index.clips[1].markers[0].at, 1800);
+    let mut pose = Pose::default();
+    p.character
+        .sample_clip(20, 1800, Affine2::IDENTITY, &mut pose)
+        .unwrap();
+    assert_eq!(
+        pose.parts()
+            .iter()
+            .map(|p| p.attachment)
+            .collect::<Vec<_>>(),
+        [1, 5, 2, 3]
+    );
+}

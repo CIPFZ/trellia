@@ -27,12 +27,33 @@ def boundaries(meta):
             expected.add(p["id"])
             require(all(d["name"] != NAME for d in p["dependencies"]), f"{p['name']} 反向依赖工具")
     require(set(meta["workspace_default_members"]) == expected, "默认成员发生变化")
+    local = {}
+    for name, folder in (("character_player","examples"), ("trellia-animation","crates")):
+        found = [p for p in packages.values() if p["name"] == name]
+        local[name] = root/folder/name
+        require(len(found)==1 and Path(found[0]["manifest_path"])==local[name]/"Cargo.toml",
+                f"{name} 路径或身份不符")
+        if name == "character_player":
+            player = found[0]
+            f = player["features"]
+            require(f.get("default")==["window"] and f.get("draw")==["dep:trellia-gfx"]
+                    and set(f.get("window",[]))=={"draw","dep:trellia"}, "播放器功能越界")
+            require({d["name"] for d in player["dependencies"]} ==
+                    {"trellia","trellia-gfx","trellia-animation","trellia-assets","ron","serde"}
+                    and all(d["kind"] is None and d["optional"]==(d["name"] in {"trellia","trellia-gfx"})
+                            for d in player["dependencies"]), "播放器直接依赖越界")
     features = tool["features"]
     require(features.get("default") == ["desktop"] and
-            set(features.get("desktop", [])) == {"dep:"+n for n in UI}, "桌面功能错误")
+            set(features.get("desktop", [])) == {"dep:"+n for n in UI} | {"character_player/draw"}, "桌面功能错误")
     deps = tool["dependencies"]
-    require({d["name"] for d in deps} == UI and
-            all(d["kind"] is None and d["optional"] for d in deps), "工具直接依赖越界")
+    require({d["name"] for d in deps} == UI | local.keys() and len(deps)==len(UI)+2 and
+            all(d["kind"] is None and d["optional"] == (d["name"] in UI) for d in deps),
+            "工具直接依赖越界")
+    for d in deps:
+        if d["name"] in local:
+            require(Path(d["path"])==local[d["name"]] and not d["features"] and
+                    (d["name"]!="character_player" or not d["uses_default_features"]),
+                    "错误的工具库来源或默认功能")
     targets = tool["targets"]
     require(any("lib" in t["kind"] and t["test"] for t in targets), "缺少工具库测试")
     bins = [t for t in targets if "bin" in t["kind"]]
@@ -42,7 +63,41 @@ def boundaries(meta):
 
 
 def headless(names):
-    require(names == {NAME}, f"无窗口库应仅依赖标准库，实际依赖树 {sorted(names)}")
+    required = {NAME, "character_player", "trellia-animation", "trellia-assets", "serde", "ron", "glam"}
+    require(required <= names and not names & {"trellia-gfx", "trellia"} and
+            all(not n.startswith(("egui","eframe","winit","rodio","cpal","trellia-egui",
+                                  "trellia-audio","glutin")) for n in names),
+            f"无窗口库依赖树异常 {sorted(names)}")
+
+
+def isolated(tree, mode):
+    names = set(tree)
+    player = tree.get("character_player")
+    require(player == ({"draw"} if mode in ("draw","desktop") else set()), "播放器功能泄漏")
+    if mode == "desktop":
+        require(UI | {NAME,"trellia-gfx"} <= names and "trellia" not in names
+                and tree[NAME]=={"desktop","default"}, "桌面功能错误")
+    else:
+        require((mode=="headless")== (NAME in names) and not tree.get(NAME), "工具功能错误")
+        require(("trellia-gfx" in names)==(mode=="draw"), "绘制依赖错误")
+        headless((names-{"trellia-gfx"})|{NAME})
+
+
+def trees(report, root):
+    for mode in ("headless","desktop","reader","draw"):
+        package = NAME if mode in ("desktop","headless") else "character_player"
+        args = ["--frozen","-p",package,"-e","normal","--prefix","none","--format","{p}|{f}"]
+        if mode != "desktop":
+            args.append("--no-default-features")
+        if mode == "draw":
+            args += ["--features","draw"]
+        out, _ = report.run(root, "cargo","tree",*args)
+        tree = {}
+        for line in out.splitlines():
+            desc, features = line.rsplit("|",1)
+            name = desc.split()[0]
+            tree.setdefault(name,set()).update(filter(None,features.removesuffix(" (*)").split(",")))
+        isolated(tree,mode)
 
 
 def executable(rows, package_id):
@@ -67,6 +122,7 @@ def check(report):
                             "--prefix", "none", "--format", "{p}")
         names = {line.split()[0] for line in out.splitlines() if line.strip()}
         headless(names)
+        trees(report,root)
         item["normal"] = sorted(names)
         out, _ = report.run(root, "cargo", "test", *args, "--lib")
         executed(out, item)

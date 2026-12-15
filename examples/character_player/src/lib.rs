@@ -8,7 +8,7 @@ pub mod replay;
 #[cfg(feature = "window")]
 pub mod window;
 
-pub use load::{Budget, LoadError, MANIFEST, Package, Picture, Stage, Usage, open};
+pub use load::{Budget, LoadError, MANIFEST, Package, Picture, Stage, Usage, inspect, open};
 pub use replay::{Action, INSTANCE, Samples, Script, replay};
 
 /// 多个角色共用同一根深度、按提交顺序绘制时，从最上层的角色反向拾取（A10）。

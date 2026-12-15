@@ -2,7 +2,7 @@
 
 [启动和快捷键](../../tools/animator/README.md) · [ADR-037](../decisions/ADR-037-animator-host.md) · [验收矩阵](../animation/h-acceptance.md)
 
-工具不在默认成员中。`desktop` 功能构建独立的 eframe / Glow 单窗口程序。关闭默认功能后，库只用标准库。窗口后端传递依赖音频库，浏览目录不初始化音频设备。
+工具不在默认成员中。`desktop` 功能构建独立的 eframe / Glow 单窗口程序。关闭默认功能后，库复用 trellia-animation 与关闭默认功能的 character_player。桌面只增加播放器的 draw 功能。窗口后端传递依赖音频库，浏览目录不初始化音频设备。
 
 `list` 同步枚举一层，按目录在前、平台路径排序。目录内的符号链接和特殊文件不列出。输入普通文件时浏览其所在目录并选中该文件。界面只在明确导航时刷新，筛选使用已读取的条目，列表只构造可见行。
 

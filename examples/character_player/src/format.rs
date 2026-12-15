@@ -28,7 +28,7 @@ pub struct Version {
 }
 
 /// 先于全部结构读取的文件头，忽略其余字段。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Header {
     pub format: Version,
     pub requires: Vec<String>,
@@ -36,7 +36,7 @@ pub(crate) struct Header {
 }
 
 /// 完整清单。未知字段一律报错，较新次版本的可忽略内容放在 `extras`。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// 格式版本。
@@ -69,7 +69,7 @@ pub struct Manifest {
 }
 
 /// 角色标识与显示名。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Meta {
     /// 角色标识。
@@ -79,7 +79,7 @@ pub struct Meta {
 }
 
 /// 图片表的一项。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageEntry {
     /// 图片标识。
@@ -112,7 +112,7 @@ impl Default for TransformEntry {
 }
 
 /// 关节。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JointEntry {
     /// 关节标识。
@@ -129,7 +129,7 @@ pub struct JointEntry {
 }
 
 /// 附件。首版保留区域为整图。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttachmentEntry {
     /// 附件标识。
@@ -144,7 +144,7 @@ pub struct AttachmentEntry {
 }
 
 /// 插槽。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotEntry {
     /// 插槽标识。
@@ -186,7 +186,7 @@ pub enum CurveEntry {
 }
 
 /// 连续关键帧。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyEntry<T> {
     /// 片段内时刻。
@@ -199,7 +199,7 @@ pub struct KeyEntry<T> {
 }
 
 /// 离散关键帧。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepEntry<T> {
     /// 片段内时刻。
@@ -209,7 +209,7 @@ pub struct StepEntry<T> {
 }
 
 /// 按类型和稳定标识寻址的轨道。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum TrackEntry {
     /// 关节平移。
@@ -262,7 +262,7 @@ pub enum TrackEntry {
 }
 
 /// 标记。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkerEntry {
     /// 片段内时刻。
@@ -272,7 +272,7 @@ pub struct MarkerEntry {
 }
 
 /// 动作片段。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClipEntry {
     /// 片段标识。
@@ -293,7 +293,7 @@ pub struct ClipEntry {
 }
 
 /// 提示名称。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CueEntry {
     /// 标记标识。
@@ -330,7 +330,7 @@ pub enum Reentry {
 }
 
 /// 一个触发及其回应。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseEntry {
     /// 触发标识，宿主把输入映射为它。
@@ -352,7 +352,7 @@ pub struct ResponseEntry {
 }
 
 /// 交互预设。
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InteractionEntry {
     /// 默认待机，必须循环。
