@@ -1,6 +1,6 @@
 # 桌宠验证方案
 
-[M1 窗口与平台](README.md) · [M2 行为与调度](behavior.md) · [E5 原生窗口测量](../../scripts/e5/README.md)
+[M1 窗口与平台](README.md) · [M2 行为与调度](behavior.md) · [E5 原生窗口测量](../../scripts/e5/README.md) · [J8 联合验收](delivery.md)
 
 以下是 J 阶段可执行的验收设计。先用静态狐狸做窗口验证，动画可用后接入同一角色。首轮建议在 Mac 桌面进行。Windows、X11、Wayland 按实际环境分别记录，不共用通过结论。
 
