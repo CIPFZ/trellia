@@ -32,6 +32,6 @@ cargo run --locked --release --example lane_demo
 
 ## 开发
 
-运行 `cargo test --locked --workspace` 测试整个工作区。
+日常检查用 `python3 -B scripts/verify.py check`。
 
 [接口迁移](docs/engine-stage-1-migration.md) · [测试与性能测量](docs/verification.md) · [引擎行为](docs/engine-stage-1.md) · [架构决策](docs/decisions/) · [演示素材来源](assets/demo/SOURCES.md)

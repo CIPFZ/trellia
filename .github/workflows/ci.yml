@@ -5,10 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
-  CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
+  PYTHONUTF8: '1'
 
 jobs:
   check:
@@ -20,31 +27,41 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: 安装 Linux 系统依赖（rodio / eframe）
+      - name: 安装 Linux 系统依赖（rodio / eframe 和脚本）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+          sudo apt-get install -y zsh libasound2-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+          cache-targets: false
+          cache-directories: |
+            target/a2-build
+            target/verify-base/a2-build
 
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
-
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo test
-        run: cargo test --workspace
-
-      - name: cargo doc
-        run: cargo doc --workspace --no-deps
-
-      - name: 依赖规则 R1 ～ R5
-        if: runner.os != 'Windows'
-        run: ./scripts/check_deps.sh
+      # pr 已包含 check 全部任务，Linux 只执行一次候选 Debug 工作区。
+      - name: 三平台基础检查与 Linux 回归
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            python3 -B scripts/verify.py check --fetch
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            python3 -B scripts/verify.py pr --fetch --base "$BASE" --head "${HEAD_SHA:?}" --base-ref "${GITHUB_BASE_REF:?}"
+          else
+            python3 -B scripts/verify.py pr --fetch --base "$BASE"
+          fi
