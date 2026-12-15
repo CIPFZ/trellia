@@ -137,6 +137,7 @@ pub enum DrawKind {
 pub struct DrawList {
     cmds: Vec<DrawCmd>,
     next_seq: u32,
+    small_frames: u8,
 }
 
 /// [`DrawList::sprite`] 返回的链式修饰器（ADR-004）。对应 UC-24。
@@ -167,7 +168,20 @@ impl DrawCmdBuilder<'_> {
 impl DrawList {
     /// 清空全部命令并重置提交序号。
     pub fn clear(&mut self) {
+        let len = self.cmds.len();
         self.cmds.clear();
+        // ADR-032：只在持续低占用后归还峰值，避免大小帧交替时反复扩容。
+        const FLOOR: usize = 2048;
+        let capacity = self.cmds.capacity();
+        if capacity > FLOOR && len <= capacity / 4 {
+            self.small_frames += 1;
+            if self.small_frames == 64 {
+                self.cmds.shrink_to(FLOOR.max(2 * len));
+                self.small_frames = 0;
+            }
+        } else {
+            self.small_frames = 0;
+        }
         self.next_seq = 0;
     }
 
@@ -384,12 +398,18 @@ impl DrawList {
 
     /// 按 `(layer, sort_y, seq)` 排序后返回，供后端消费。
     pub fn sorted(&mut self) -> &[DrawCmd] {
-        self.cmds.sort_by(|a, b| {
+        let compare = |a: &DrawCmd, b: &DrawCmd| {
             a.layer
                 .cmp(&b.layer)
                 .then(a.sort_y.total_cmp(&b.sort_y))
                 .then(a.seq.cmp(&b.seq))
-        });
+        };
+        // push 是唯一入口，序号不重复时完整键唯一，等深度仍严格按提交顺序。
+        if self.cmds.len() <= u32::MAX as usize {
+            self.cmds.sort_unstable_by(compare);
+        } else {
+            self.cmds.sort_by(compare);
+        }
         &self.cmds
     }
 
@@ -485,5 +505,125 @@ mod affine_tests {
                 .color()
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod p2_tests {
+    use super::*;
+    use trellia_assets::Assets;
+
+    #[test]
+    fn full_commands_match_stable_reference_before_and_after_append() {
+        let mut images = Assets::default();
+        let keys = [0, 1].map(|c| {
+            images.add(Image {
+                width: 1,
+                height: 1,
+                rgba: vec![c; 4],
+            })
+        });
+        let r = Rect::from_min_size(Vec2::ZERO, Vec2::ONE);
+        let mut list = DrawList::default();
+        for n in [0, 1, 65, 1000, 2000] {
+            for case in 0..6 {
+                list.clear();
+                let mut seed = 42u32;
+                for i in 0..n {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let y = match case {
+                        0 => i as f32,
+                        1 => (n - i) as f32,
+                        2 => seed as f32,
+                        3 => 0.,
+                        4 => [
+                            -0.,
+                            0.,
+                            f32::NEG_INFINITY,
+                            f32::INFINITY,
+                            f32::NAN,
+                            -f32::NAN,
+                        ][i % 6],
+                        _ => ((i / 20 * 17) % 31) as f32,
+                    };
+                    let layer = if case == 2 {
+                        Layer((seed % 4) as i16)
+                    } else {
+                        Layer::WORLD
+                    };
+                    let k = keys[i % 2];
+                    let p = Vec2::splat(i as f32);
+                    match i % 20 {
+                        0 => list.text_sorted(layer, y, p, i.to_string(), 14., Color::WHITE),
+                        1 => list.circle_sorted(layer, y, p, 3., Color::BLACK),
+                        2 => list.rect_sorted(layer, y, r, Color::WHITE),
+                        3..=10 => list.affine(
+                            layer,
+                            y,
+                            k,
+                            r,
+                            AffineQuad {
+                                origin: p,
+                                u: Vec2::X,
+                                v: Vec2::Y,
+                            },
+                            Color::WHITE,
+                        ),
+                        _ => {
+                            list.sprite(layer, y, k, r, r)
+                                .flip_x(true)
+                                .tint(Color::BLACK);
+                        }
+                    }
+                }
+                let mut expected = list.cmds.clone();
+                for append in [false, true] {
+                    if append {
+                        list.rect_sorted(Layer::BACKGROUND, -0., r, Color::BLACK);
+                        assert_eq!(list.cmds[n].seq, n as u32);
+                        expected.push(list.cmds[n].clone());
+                    }
+                    expected.sort_by(|a, b| {
+                        a.layer
+                            .cmp(&b.layer)
+                            .then_with(|| a.sort_y.total_cmp(&b.sort_y))
+                            .then_with(|| a.seq.cmp(&b.seq))
+                    });
+                    for actual in [
+                        list.sorted().to_vec(),
+                        list.clone().sorted().to_vec(),
+                        list.sorted().to_vec(),
+                    ] {
+                        assert_eq!(actual.len(), expected.len());
+                        for (a, b) in actual.iter().zip(&expected) {
+                            assert_eq!(
+                                (a.layer, a.sort_y.to_bits(), a.seq),
+                                (b.layer, b.sort_y.to_bits(), b.seq)
+                            );
+                            assert_eq!(format!("{:?}", a.kind), format!("{:?}", b.kind));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brief_dips_keep_capacity_but_sustained_small_frames_return_it() {
+        let mut list = DrawList::default();
+        for n in [32768, 65, 32768] {
+            for _ in 0..n {
+                list.circle(Layer::WORLD, Vec2::ZERO, 2., Color::WHITE);
+            }
+            list.clear();
+            assert!(list.cmds.capacity() >= 32768);
+        }
+        for _ in 0..128 {
+            for _ in 0..65 {
+                list.circle(Layer::WORLD, Vec2::ZERO, 2., Color::WHITE);
+            }
+            list.clear();
+        }
+        assert_eq!(list.cmds.capacity(), 2048);
     }
 }

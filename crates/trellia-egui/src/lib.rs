@@ -298,6 +298,8 @@ impl<B: AudioBackend> EguiApp<B> {
         let world = self.app.world_mut();
         let viewport = *world.resources.expect::<Viewport>();
         let Some(mut list) = world.resources.remove::<DrawList>() else {
+            self.textures
+                .prepare(ctx, &[], world.resources.get::<Assets<Image>>(), limits);
             let diagnostics = world.resources.expect_mut::<TextureDiagnostics>();
             diagnostics.update(Default::default());
             diagnostics.update_draw(Default::default());
@@ -626,3 +628,6 @@ mod e4_tests;
 
 #[cfg(test)]
 mod affine_tests;
+
+#[cfg(test)]
+mod p2_tests;

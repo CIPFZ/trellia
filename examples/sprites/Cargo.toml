@@ -20,3 +20,11 @@ workspace = true
 name = "affine_demo"
 path = "src/affine_demo/main.rs"
 test = true
+
+[dev-dependencies]
+trellia-animation.workspace = true
+
+[[example]]
+name = "character_demo"
+path = "src/character_demo/main.rs"
+test = true
