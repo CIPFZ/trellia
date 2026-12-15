@@ -2572,6 +2572,7 @@ name = "sprites"
 version = "0.1.0"
 dependencies = [
  "trellia",
+ "trellia-animation",
 ]
 
 [[package]]
@@ -2820,6 +2821,13 @@ dependencies = [
  "trellia-gfx",
  "trellia-headless",
  "trellia-scene",
+]
+
+[[package]]
+name = "trellia-animation"
+version = "0.1.0"
+dependencies = [
+ "glam",
 ]
 
 [[package]]
