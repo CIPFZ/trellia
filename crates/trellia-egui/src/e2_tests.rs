@@ -793,3 +793,29 @@ fn focus_size_scale_and_close_wake_idle_game() {
     );
     assert_eq!(w.delay(), None);
 }
+// ADR-031：冻结窗口里每帧都丢弃 real_dt，只有该查询能区分隐藏恢复与普通冻结帧。
+#[test]
+fn frozen_hidden_resume_is_observable_once() {
+    let mut w = Window::idle(app());
+    let control = |w: &Window| {
+        w.world()
+            .resources
+            .expect::<SimulationControl>()
+            .clock_reset_applied()
+    };
+    let mut plain = raw(0.);
+    keys(&mut plain, egui::Key::Enter);
+    w.event(Duration::from_secs(5), 1, plain);
+    assert_eq!(w.time().discarded_real_dt, 5.);
+    assert!(!control(&w));
+    let mut pending = visibility(Some(true), None);
+    w.logic_only(&mut pending);
+    pending.append(visibility(Some(false), Some(false)));
+    w.event(Duration::from_secs(60), 1, pending);
+    assert_eq!(w.time().discarded_real_dt, 60.);
+    assert!(control(&w));
+    let mut later = raw(0.);
+    keys(&mut later, egui::Key::Enter);
+    w.event(STEP, 1, later);
+    assert!(!control(&w));
+}

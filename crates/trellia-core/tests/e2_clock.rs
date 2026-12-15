@@ -43,3 +43,28 @@ fn scene_freeze_consumes_reset_even_if_step_denied() {
     control(&mut a).set_scene_policy(false, false);
     assert_eq!(tick(&mut a, Time::FIXED_DT).fixed_tick, 1);
 }
+
+// ADR-031：冻结帧的 discarded_real_dt 恒等于 real_dt，阅读时钟只能靠该查询识别中断。
+#[test]
+fn clock_reset_applied_marks_only_the_consuming_frame() {
+    let mut a = App::new();
+    control(&mut a).set_scene_policy(true, false);
+    let frozen = tick(&mut a, 60.);
+    assert_eq!(frozen.discarded_real_dt, 60.);
+    assert!(!control(&mut a).clock_reset_applied());
+    control(&mut a).request_clock_reset();
+    assert!(
+        !control(&mut a).clock_reset_applied(),
+        "请求尚未被帧准备消费"
+    );
+    let resumed = tick(&mut a, 60.);
+    assert_eq!(resumed.discarded_real_dt, frozen.discarded_real_dt);
+    assert!(control(&mut a).clock_reset_applied());
+    a.step_ticks(2);
+    assert!(
+        control(&mut a).clock_reset_applied(),
+        "纯模拟不改变外帧记录"
+    );
+    tick(&mut a, 60.);
+    assert!(!control(&mut a).clock_reset_applied());
+}
