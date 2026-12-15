@@ -13,6 +13,8 @@ path = "src/main.rs"
 [[example]]
 name = "dialogue"
 path = "src/dialogue_main.rs"
+# 截图验收模式的超时回归随工作区测试运行
+test = true
 
 [dependencies]
 trellia = { workspace = true, features = ["egui"] }

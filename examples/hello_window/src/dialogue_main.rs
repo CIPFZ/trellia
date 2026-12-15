@@ -2,7 +2,8 @@
 //!
 //! 未指定字体时依次尝试环境变量 `TRELLIA_DIALOGUE_FONT` 与常见系统中文字体位置。
 //! `--live` 阅读时不冻结模拟；`--shared-keys` 让按键照常交给游戏，对话只用鼠标推进。
-//! `--capture 目录` 按固定脚本注入按键、改变窗口并截图后自动退出（验收用）。
+//! `--capture 目录` 按固定脚本注入按键、改变窗口并截图后自动退出（验收用）：
+//! 核对不符退出码 2，截图或出帧超时退出码 3。
 
 mod dialogue_capture;
 
@@ -55,7 +56,10 @@ fn main() {
         freeze,
         keyboard,
     });
+    // 截图模式的看门狗在 main 返回前一直有效。
+    let mut _watchdog = None;
     if let Some(dir) = capture {
+        _watchdog = Some(dialogue_capture::watchdog(dialogue_capture::WATCHDOG));
         if let Err(e) = dialogue_capture::prepare(&dir) {
             eprintln!("dialogue: 截图目录不可写 {}: {e}", dir.display());
             std::process::exit(1);

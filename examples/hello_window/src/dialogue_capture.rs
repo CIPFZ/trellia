@@ -2,8 +2,13 @@
 //!
 //! 只经 egui 原始输入驱动。截图由 Glow 读回帧缓冲，存为未压缩的 PNG。关闭前核对截图数量、
 //! 故事路径、结局与游戏按键计数，不符时以退出码 2 结束。
+//!
+//! 不会无限等待：发出截图请求后 [`SHOT_TIMEOUT`] 秒（窗口时钟）内没有收到帧缓冲读回，或整段脚本
+//! 在 [`WATCHDOG`] 内没有结束（窗口被遮挡、事件循环停止出帧），都以退出码 3 结束。
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use trellia::egui::{self, ColorImage, Event, Key, Modifiers, UserData, ViewportCommand};
 use trellia::prelude::World;
@@ -68,12 +73,19 @@ const SCRIPT: &[Act] = &[
     Close,
 ];
 
+/// 截图请求最多等待的窗口时间（秒）。
+pub const SHOT_TIMEOUT: f64 = 5.0;
+
+/// 整段脚本的墙钟上限。脚本本身约 10 秒，留足窗口创建与首帧的余量。
+pub const WATCHDOG: Duration = Duration::from_secs(120);
+
 /// 截图脚本状态（World 资源）。
 pub struct Capture {
     dir: PathBuf,
     step: usize,
     wait_until: f64,
     pending: Option<&'static str>,
+    shot_deadline: f64,
     saved: usize,
 }
 
@@ -85,6 +97,7 @@ impl Capture {
             step: 0,
             wait_until: 0.0,
             pending: None,
+            shot_deadline: 0.0,
             saved: 0,
         }
     }
@@ -116,13 +129,39 @@ fn key(key: Key, pressed: bool) -> Event {
     }
 }
 
-/// UI 回调：每个外帧首遍推进一步脚本。
+/// UI 回调：每个外帧首遍推进一步脚本，失败时以退出码 3 结束进程。
 pub fn hook(world: &mut World, ctx: &egui::Context) {
+    if let Err(e) = advance(world, ctx) {
+        eprintln!("capture: {e}");
+        std::process::exit(3);
+    }
+}
+
+/// 墙钟看门狗：返回的发送端被丢弃前，若超过 `limit` 仍未结束，以退出码 3 结束进程。
+/// 窗口停止出帧时 UI 回调不再运行，只能由独立线程兜底。
+pub fn watchdog(limit: Duration) -> Sender<()> {
+    let (alive, rx) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("capture-watchdog".into())
+        .spawn(move || {
+            if let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+                eprintln!(
+                    "capture: {} 秒内脚本没有结束（窗口可能停止重绘）",
+                    limit.as_secs()
+                );
+                std::process::exit(3);
+            }
+        })
+        .expect("启动截图看门狗线程");
+    alive
+}
+
+fn advance(world: &mut World, ctx: &egui::Context) -> Result<(), String> {
     if ctx.current_pass_index() != 0 {
-        return;
+        return Ok(());
     }
     let Some(mut cap) = world.resources.remove::<Capture>() else {
-        return;
+        return Ok(());
     };
     ctx.request_repaint();
     let shots: Vec<_> = ctx.input(|i| {
@@ -144,15 +183,19 @@ pub fn hook(world: &mut World, ctx: &egui::Context) {
                 image.size[0],
                 image.size[1]
             ),
-            Err(e) => {
-                eprintln!("capture: 写入失败 {}: {e}", path.display());
-                std::process::exit(1);
-            }
+            Err(e) => return Err(format!("写入失败 {}: {e}", path.display())),
         }
         cap.pending = None;
         cap.saved += 1;
     }
     let now = ctx.input(|i| i.time);
+    if let Some(name) = cap.pending
+        && now > cap.shot_deadline
+    {
+        return Err(format!(
+            "{SHOT_TIMEOUT} 秒内没有收到截图 {name}（帧缓冲读回不可用）"
+        ));
+    }
     while cap.pending.is_none() && now >= cap.wait_until && cap.step < SCRIPT.len() {
         let act = &SCRIPT[cap.step];
         cap.step += 1;
@@ -166,6 +209,7 @@ pub fn hook(world: &mut World, ctx: &egui::Context) {
             }
             Shot(name) => {
                 cap.pending = Some(name);
+                cap.shot_deadline = now + SHOT_TIMEOUT;
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
             }
             Size(w, h) => ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(*w, *h))),
@@ -176,6 +220,7 @@ pub fn hook(world: &mut World, ctx: &egui::Context) {
         }
     }
     world.resources.insert(cap);
+    Ok(())
 }
 
 /// 核对脚本结果：全部截图已写出，Tab 选中第二项（S3）走到结局 E2，游戏没有收到按键。
@@ -258,4 +303,60 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hello_window::dialogue::{DialogueConfig, build_app};
+    use trellia::egui::{Pos2, RawInput, Rect};
+
+    /// 记录 `advance` 的失败，代替真实回调中的退出进程。
+    struct Failure(String);
+
+    fn recording_hook(world: &mut World, ctx: &egui::Context) {
+        if let Err(e) = advance(world, ctx) {
+            world.resources.insert(Failure(e));
+        }
+    }
+
+    #[test]
+    fn missing_framebuffer_fails_instead_of_waiting() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/k-dialogue-tests/capture");
+        prepare(&dir).expect("截图目录可写");
+        let mut app = build_app(DialogueConfig::default());
+        app.insert_resource(Capture::new(dir));
+        trellia::scene::add_ui_hook(&mut app, recording_hook);
+        // 无头后端不响应截图请求，相当于帧缓冲读回缺失。
+        let mut run = trellia::run_headless(app);
+        let dt = 1.0 / 60.0;
+        let mut frames = 0;
+        while run.app().world().resources.get::<Failure>().is_none() && frames < 1200 {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0))),
+                predicted_dt: dt,
+                ..RawInput::default()
+            };
+            run.frame_ui(raw, dt);
+            frames += 1;
+        }
+        let failure = run
+            .app()
+            .world()
+            .resources
+            .get::<Failure>()
+            .map(|f| f.0.clone())
+            .expect("缺少截图时应报错");
+        assert!(failure.contains("01-reveal"), "{failure}");
+        // 首张截图在 0.6 秒时请求，应在 SHOT_TIMEOUT 之后不久失败。
+        let limit = ((0.6 + SHOT_TIMEOUT) / f64::from(dt)).ceil() as u32 + 5;
+        assert!(frames <= limit, "{frames} 帧才失败");
+    }
+
+    #[test]
+    fn watchdog_stays_quiet_once_finished() {
+        // 发送端丢弃即视为结束，看门狗线程退出而不结束进程。
+        drop(watchdog(Duration::from_millis(1)));
+    }
 }
