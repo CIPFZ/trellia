@@ -13,6 +13,6 @@ mod handle;
 mod rgba;
 mod server;
 
-pub use handle::{Asset, Assets, Handle};
+pub use handle::{Asset, Assets, Handle, ImageVersion};
 pub use rgba::{ImageIssue, checked_rgba8_len, validate_image};
 pub use server::{AssetError, AssetServer, AssetsPlugin, AudioBytes, AudioKind, Image};

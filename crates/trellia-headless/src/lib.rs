@@ -77,6 +77,7 @@ pub struct HeadlessRunner {
     mouse_pos_px: Option<(f32, f32)>,
     snapshot_writers: Vec<(TypeId, SnapshotWriter)>,
     last_draw_list: Vec<DrawCmd>,
+    small_snapshots: u8,
     audio_log: Vec<AudioRequest>,
     output: FrameOutput,
 }
@@ -114,6 +115,7 @@ impl HeadlessRunner {
             mouse_pos_px: None,
             snapshot_writers: Vec::new(),
             last_draw_list: Vec::new(),
+            small_snapshots: 0,
             audio_log: Vec::new(),
             output: FrameOutput::default(),
         };
@@ -219,7 +221,19 @@ impl HeadlessRunner {
         self.window_size_px = input.window_size_px;
         self.mouse_pos_px = input.mouse_pos_px;
         self.output = self.app.frame(input).clone();
+        // 快照独立于 World 中的 DrawList，后者缩容不会归还此处的峰值（ADR-032）。
+        let len = self.last_draw_list.len();
         self.last_draw_list.clear();
+        let capacity = self.last_draw_list.capacity();
+        if capacity > 2048 && len <= capacity / 4 {
+            self.small_snapshots += 1;
+            if self.small_snapshots == 64 {
+                self.last_draw_list.shrink_to(2048.max(2 * len));
+                self.small_snapshots = 0;
+            }
+        } else {
+            self.small_snapshots = 0;
+        }
         if let Some(list) = self.app.world_mut().resources.get_mut::<DrawList>() {
             self.last_draw_list.extend_from_slice(list.sorted());
         }
@@ -348,5 +362,42 @@ mod tests {
         let mut app = App::new();
         app.record_startup_error("读取失败 /assets/missing.png: not found");
         let _ = HeadlessRunner::new(app);
+    }
+}
+
+#[cfg(test)]
+mod p2_tests {
+    use super::*;
+    use trellia_gfx::{Color, DrawKind, Layer};
+    #[test]
+    fn snapshot_keeps_text_independent_and_returns_capacity_after_burst() {
+        let mut app = App::new();
+        let mut list = DrawList::default();
+        for _ in 0..32768 {
+            list.circle(Layer::WORLD, Vec2::ZERO, 1., Color::WHITE);
+        }
+        app.insert_resource(list);
+        let mut runner = HeadlessRunner::new(app);
+        runner.frame();
+        assert_eq!(runner.last_draw_list().len(), 32768);
+        let list = runner
+            .app_mut()
+            .world_mut()
+            .resources
+            .expect_mut::<DrawList>();
+        list.clear();
+        list.text_sorted(Layer::WORLD, 1., Vec2::ZERO, "last", 12., Color::WHITE);
+        list.text_sorted(Layer::WORLD, -1., Vec2::ZERO, "first", 12., Color::WHITE);
+        runner.frame();
+        assert!(runner.last_draw_list.capacity() >= 32768);
+        runner.frames(128);
+        runner.app_mut().world_mut().resources.remove::<DrawList>();
+        assert!(
+            matches!(&runner.last_draw_list()[0].kind, DrawKind::Text{text,..} if text=="first")
+        );
+        assert_eq!(runner.last_draw_list()[1].seq, 0);
+        assert_eq!(runner.last_draw_list.capacity(), 2048);
+        runner.frame();
+        assert!(runner.last_draw_list().is_empty());
     }
 }
