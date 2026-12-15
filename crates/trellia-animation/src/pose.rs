@@ -1,6 +1,6 @@
-//! F4 空间合成与 F5 纯属性采样。
-use crate::{Affine2, Character, Curve, Error, Key, Step, Transform, Vec2};
-use std::ops::{Add, Mul};
+//! F4 空间合成。所有入口先得到局部属性，再统一做一次层级变换（ADR-030、ADR-035）。
+use crate::character::Local;
+use crate::{Affine2, Character, Error, Transform, Vec2};
 
 /// 按提交顺序输出的可见附件（F4）。图像与 UV 由宿主解析。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,9 +41,10 @@ impl Part {
 }
 
 /// 可复用的采样结果，包含隐藏部件的关节（F4）。
-#[derive(Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Pose {
     joints: Vec<(u32, Affine2)>,
+    locals: Vec<Transform>,
     parts: Vec<Part>,
 }
 impl Pose {
@@ -52,84 +53,109 @@ impl Pose {
     pub fn joint(&self, id: u32) -> Option<Affine2> {
         self.joints.iter().find(|j| j.0 == id).map(|j| j.1)
     }
+    /// 查询合成后的局部平移、连续弧度与缩放（ADR-035）。
+    #[must_use]
+    pub fn local(&self, id: u32) -> Option<Transform> {
+        let i = self.joints.iter().position(|j| j.0 == id)?;
+        self.locals.get(i).copied()
+    }
     /// 从后至前的附件。拾取时应反向遍历（F4）。
     #[must_use]
     pub fn parts(&self) -> &[Part] {
         &self.parts
     }
-}
-
-fn sample<T: Copy + Mul<f32, Output = T> + Add<Output = T>>(
-    keys: &[Key<T>],
-    at: u32,
-    rest: T,
-) -> T {
-    let (before, after) = keys.split_at(keys.partition_point(|k| k.at <= at));
-    let Some(a) = before.last() else { return rest };
-    let Some(b) = after.first() else {
-        return a.value;
-    };
-    let t = (at - a.at) as f32 / (b.at - a.at) as f32;
-    let u = match a.curve {
-        Curve::Hold => return a.value,
-        Curve::Linear => t,
-        Curve::Smooth => t * t * (3. - 2. * t),
-    };
-    a.value * (1. - u) + b.value * u
-}
-
-fn step<T>(keys: &[Step<T>], at: u32) -> Option<&T> {
-    let end = keys.partition_point(|k| k.at <= at);
-    keys[..end].last().map(|k| &k.value)
+    /// 按绘制逆序找到第一个包含该点、不透明度为正的部件，返回其下标与原图坐标（ADR-035）。
+    #[must_use]
+    pub fn hit(&self, p: Vec2) -> Option<(usize, Vec2)> {
+        self.parts
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, part)| part.opacity > 0.)
+            .find_map(|(i, part)| part.pick(p).map(|q| (i, q)))
+    }
 }
 
 impl Character {
-    /// 任意顺序预览 `[0,D]`，不读写播放头，不交付通知（F5）。
+    /// 任意顺序预览默认片段的 `[0,D]`，不读写播放头，不交付通知（F5）。
     /// # Errors
     /// 超出时长或变换非有限时拒绝采样。
     pub fn sample(&self, at: u32, placement: Affine2, out: &mut Pose) -> Result<(), Error> {
-        self.evaluate(at, placement, out, &[], None)
+        self.sample_index(self.default, at, placement, out, &mut Local::default())
     }
-    pub(super) fn evaluate(
+    /// 静默采样指定片段的 `[0,D]`（ADR-035）。
+    /// # Errors
+    /// 未知片段、超出时长或变换非有限时拒绝采样。
+    pub fn sample_clip(
         &self,
+        clip: u32,
         at: u32,
+        placement: Affine2,
+        out: &mut Pose,
+    ) -> Result<(), Error> {
+        let clip = self.clip_index(clip)?;
+        self.sample_index(clip, at, placement, out, &mut Local::default())
+    }
+
+    /// 采样单个片段的局部属性后合成。overrides 与 order 为实例覆盖。
+    pub(crate) fn sample_index(
+        &self,
+        clip: usize,
+        at: u32,
+        placement: Affine2,
+        out: &mut Pose,
+        local: &mut Local,
+    ) -> Result<(), Error> {
+        self.sample_with(clip, at, placement, out, local, (&[], None))
+    }
+    pub(crate) fn sample_with(
+        &self,
+        clip: usize,
+        at: u32,
+        placement: Affine2,
+        out: &mut Pose,
+        local: &mut Local,
+        (overrides, order): (&[Option<usize>], Option<&[usize]>),
+    ) -> Result<(), Error> {
+        out.clear();
+        if at > self.clips[clip].duration || !placement.is_finite() {
+            return Err(Error::Invalid(format!("采样时刻 {at} 或放置变换无效")));
+        }
+        self.rest(local);
+        self.apply(clip, at, local, None);
+        self.world(local, placement, out, overrides, order)
+    }
+
+    /// 由局部属性和实例覆盖求世界姿态与可见部件。放置变换须已检查。
+    pub(crate) fn world(
+        &self,
+        local: &Local,
         placement: Affine2,
         out: &mut Pose,
         overrides: &[Option<usize>],
         order: Option<&[usize]>,
     ) -> Result<(), Error> {
-        out.joints.clear();
-        out.parts.clear();
-        if at > self.duration || !placement.is_finite() {
-            return Err(Error::Invalid(format!("采样时刻 {at} 或放置变换无效")));
-        }
+        out.clear();
         out.joints.reserve(self.joints.len());
+        out.locals.reserve(self.joints.len());
         out.parts.reserve(self.slots.len());
-        for (parent, j) in &self.joints {
-            let local = Transform {
-                translation: sample(&j.translation, at, j.rest.translation),
-                rotation: sample(&j.rotation, at, j.rest.rotation),
-                scale: sample(&j.scale, at, j.rest.scale),
-            };
-            let world = parent.map_or(placement, |i| out.joints[i].1) * local.matrix();
+        for (j, l) in self.joints.iter().zip(&local.joints) {
+            let world = j.parent.map_or(placement, |i| out.joints[i].1) * l.matrix();
             if !world.is_finite() {
-                out.joints.clear();
+                out.clear();
                 return Err(Error::Invalid(format!("关节 {} 合成溢出", j.id)));
             }
             out.joints.push((j.id, world));
+            out.locals.push(*l);
         }
-        let order = order.unwrap_or_else(|| step(&self.orders, at).unwrap_or(&self.order));
+        let order = order.unwrap_or_else(|| self.order_of(local.order));
         for &i in order {
             let s = &self.slots[i];
-            if !step(&s.visibility, at).copied().unwrap_or(s.visible) {
+            let state = local.slots[i];
+            if !state.visible {
                 continue;
             }
-            let Some(idx) = overrides
-                .get(i)
-                .copied()
-                .flatten()
-                .or_else(|| step(&s.changes, at).copied().unwrap_or(s.rest))
-            else {
+            let Some(idx) = overrides.get(i).copied().flatten().or(state.attachment) else {
                 continue;
             };
             let a = &s.attachments[idx];
@@ -142,8 +168,7 @@ impl Character {
                 || !(origin + v).is_finite()
                 || !(origin + u + v).is_finite()
             {
-                out.parts.clear();
-                out.joints.clear();
+                out.clear();
                 return Err(Error::Invalid(format!("附件 {} 合成溢出", a.id)));
             }
             out.parts.push(Part {
@@ -152,11 +177,19 @@ impl Character {
                 origin,
                 u,
                 v,
-                opacity: sample(&s.fade, at, s.opacity),
+                opacity: state.opacity,
                 crop: a.crop,
                 size: a.size,
             });
         }
         Ok(())
+    }
+}
+
+impl Pose {
+    fn clear(&mut self) {
+        self.joints.clear();
+        self.locals.clear();
+        self.parts.clear();
     }
 }

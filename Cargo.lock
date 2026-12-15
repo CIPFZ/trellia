@@ -356,6 +356,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "character_player"
+version = "0.1.0"
+dependencies = [
+ "ron",
+ "serde",
+ "trellia",
+ "trellia-animation",
+ "trellia-assets",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

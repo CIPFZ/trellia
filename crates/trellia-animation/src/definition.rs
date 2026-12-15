@@ -1,12 +1,9 @@
 //! ADR-030，F4/F5 的输入数据和编译期约束。
 use crate::{Affine2, Error, Vec2};
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// 局部平移、连续弧度和缩放（F4）。默认单位变换。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     /// 父空间中的偏移。
     pub translation: Vec2,
@@ -25,10 +22,10 @@ impl Default for Transform {
     }
 }
 impl Transform {
-    pub(super) fn matrix(self) -> Affine2 {
+    pub(crate) fn matrix(self) -> Affine2 {
         Affine2::from_scale_angle_translation(self.scale, self.rotation, self.translation)
     }
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         self.translation.is_finite() && self.scale.is_finite() && self.rotation.is_finite()
     }
 }
@@ -207,8 +204,9 @@ impl Definition {
     }
 }
 
+/// 旧定义中已解析附件下标的插槽（ADR-030）。
 #[derive(Debug)]
-pub(super) struct BoundSlot {
+pub(crate) struct BoundSlot {
     pub id: u32,
     pub joint: usize,
     pub attachments: Vec<Attachment>,
@@ -220,19 +218,7 @@ pub(super) struct BoundSlot {
     pub fade: Vec<Key<f32>>,
 }
 
-/// 已校验且可共享的只读定义（ADR-030）。索引不作为持久标识。
-#[derive(Debug)]
-pub struct Character {
-    pub(super) joints: Vec<(Option<usize>, Joint)>,
-    pub(super) slots: Vec<BoundSlot>,
-    pub(super) order: Vec<usize>,
-    pub(super) orders: Vec<Step<Vec<usize>>>,
-    pub(super) markers: Vec<Marker>,
-    pub(super) duration: u32,
-    pub(super) looping: bool,
-}
-
-fn times(
+pub(crate) fn times(
     kind: &str,
     id: u32,
     limit: u32,
@@ -249,7 +235,10 @@ fn times(
     }
     Ok(())
 }
-fn index(ids: impl Iterator<Item = u32>, kind: &str) -> Result<BTreeMap<u32, usize>, Error> {
+pub(crate) fn index(
+    ids: impl Iterator<Item = u32>,
+    kind: &str,
+) -> Result<BTreeMap<u32, usize>, Error> {
     let mut result = BTreeMap::new();
     for (i, id) in ids.enumerate() {
         if result.insert(id, i).is_some() {
@@ -259,7 +248,10 @@ fn index(ids: impl Iterator<Item = u32>, kind: &str) -> Result<BTreeMap<u32, usi
     Ok(result)
 }
 
-fn hierarchy(joints: Vec<Joint>, duration: u32) -> Result<Vec<(Option<usize>, Joint)>, Error> {
+pub(crate) fn hierarchy(
+    joints: Vec<Joint>,
+    duration: u32,
+) -> Result<Vec<(Option<usize>, Joint)>, Error> {
     let ids = index(joints.iter().map(|j| j.id), "关节")?;
     let mut children = vec![vec![]; joints.len()];
     let mut queue = VecDeque::new();
@@ -310,7 +302,7 @@ fn hierarchy(joints: Vec<Joint>, duration: u32) -> Result<Vec<(Option<usize>, Jo
     Ok(result)
 }
 
-fn bind(
+pub(crate) fn bind(
     slot: Slot,
     joints: &BTreeMap<u32, usize>,
     seen: &mut BTreeSet<u32>,
@@ -394,7 +386,11 @@ fn bind(
     })
 }
 
-fn order(ids: &BTreeMap<u32, usize>, values: &[u32], at: u32) -> Result<Vec<usize>, Error> {
+pub(crate) fn order(
+    ids: &BTreeMap<u32, usize>,
+    values: &[u32],
+    at: u32,
+) -> Result<Vec<usize>, Error> {
     let mut seen = BTreeSet::new();
     if values.len() != ids.len() {
         return Err(Error::Invalid(format!("时刻 {at} 的顺序长度不符")));
@@ -408,58 +404,4 @@ fn order(ids: &BTreeMap<u32, usize>, values: &[u32], at: u32) -> Result<Vec<usiz
                 .ok_or_else(|| Error::Invalid(format!("时刻 {at} 的顺序含未知或重复插槽 {id}")))
         })
         .collect()
-}
-
-impl Character {
-    /// 校验角色并生成父先子后的紧凑索引（ADR-030）。
-    /// # Errors
-    /// 时长、轨道、层级、标识、安装或顺序无效时返回具体上下文。
-    pub fn compile(mut d: Definition) -> Result<Arc<Self>, Error> {
-        if d.duration == 0 {
-            return Err(Error::Invalid("时长必须为正".into()));
-        }
-        let joints = hierarchy(d.joints, d.duration)?;
-        let joint_ids = index(joints.iter().map(|(_, j)| j.id), "关节")?;
-        let slot_ids = index(d.slots.iter().map(|s| s.id), "插槽")?;
-        let mut seen = BTreeSet::new();
-        let slots = d
-            .slots
-            .into_iter()
-            .map(|s| bind(s, &joint_ids, &mut seen, d.duration))
-            .collect::<Result<_, _>>()?;
-        times(
-            "绘制顺序",
-            0,
-            d.duration,
-            d.orders.iter().map(|k| (k.at, true)),
-        )?;
-        let orders = d
-            .orders
-            .into_iter()
-            .map(|k| {
-                Ok(Step {
-                    at: k.at,
-                    value: order(&slot_ids, &k.value, k.at)?,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
-        for m in &d.markers {
-            if m.at > d.duration || (d.looping && m.at == d.duration) {
-                return Err(Error::Invalid(format!("标记 {} 越界，时刻 {}", m.id, m.at)));
-            }
-        }
-        d.markers.sort_by_key(|m| m.at);
-        Ok(Arc::new(Self {
-            joints,
-            slots,
-            order: order(&slot_ids, &d.order, 0)?,
-            orders,
-            markers: d.markers,
-            duration: d.duration,
-            looping: d.looping,
-        }))
-    }
-    pub(super) fn resolve_order(&self, values: &[u32]) -> Result<Vec<usize>, Error> {
-        order(&index(self.slots.iter().map(|s| s.id), "插槽")?, values, 0)
-    }
 }

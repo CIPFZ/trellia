@@ -79,7 +79,7 @@ def environment(target):
     env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never",
                CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target / "a2-build"),
                RUSTDOCFLAGS="-D warnings", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
-    for key in ("TRELLIA_ASSETS", "TRELLIA_BLESS", "TRELLIA_C1_TRACE", "RUST_TEST_NOCAPTURE",
+    for key in ("TRELLIA_ASSETS", "TRELLIA_BLESS", "TRELLIA_C1_TRACE", "G2_COMPAT_DUMP", "RUST_TEST_NOCAPTURE",
                 "CARGO_ENCODED_RUSTDOCFLAGS", "PYTHONOPTIMIZE", "GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT",
                 "GITHUB_ENV", "GITHUB_PATH"):
         env.pop(key, None)
@@ -120,7 +120,7 @@ class Report:
             item["seconds"] = round(time.monotonic()-start, 3)
             self.current = None
 
-    def run(self, root, *command, extra=None, target=None, allow_failure=False):
+    def run(self, root, *command, extra=None, target=None, allow_failure=False, full_stdout=False):
         self.serial += 1
         name = f"{self.serial:03d}-{self.current['name'] if self.current else 'process'}"
         env = environment(target or root / "target")
@@ -143,7 +143,7 @@ class Report:
                                              ("--offline" in stderr or "--frozen" in stderr)):
                 raise Blocked(f"离线依赖缺失，先执行 cargo fetch --locked，详见 {err}")
             raise RuntimeError(f"{name} 退出 {result.returncode}，见 {log} 和 {err}\n"
-                               + (stdout[-400:] + stderr[-900:]))
+                               + (stdout if full_stdout else stdout[-400:]) + stderr[-900:])
         return stdout, stderr
 
     def finish(self, job_summary=None):
@@ -177,6 +177,8 @@ def summary(data):
     for task in data["tasks"]:
         if task["status"] != "PASS":
             lines.append(f"- {task['name']} {task['status']}")
+        elif "identical_bytes" in task:
+            lines.append(f"- {task['name']} {task['identical_bytes']} 字节一致，SHA-256 ``{task['sha256']}``")
         elif "rows" in task:
             lines.append(f"- {task['name']} {task['rows']} 行一致")
         elif "passed" in task:
@@ -223,12 +225,14 @@ def history(report, fetch):
 
 def basic(report):
     import verify_animator
+    import verify_g2
     with report.task("self-test") as item:
         _, err = report.run(ROOT, *PY, "-m", "unittest", "discover", "-s", "scripts",
                             "-p", "test_verify*.py")
         match = re.search(r"Ran ([1-9]\d*) tests?", err)
         require(match and err.strip().endswith("OK"), "验证器自测没有执行")
         item["passed"] = int(match[1])
+    verify_g2.check(report)
     with report.task("fmt"):
         report.run(ROOT, "cargo", "fmt", "--all", "--", "--check")
     with report.task("clippy"):

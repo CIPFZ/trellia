@@ -41,6 +41,42 @@ pub struct AudioBytes {
 
 impl Asset for AudioBytes {}
 
+/// 解码已读入内存的 PNG。先取头部宽高交给 `admit` 核对，通过后才分配并解码，
+/// 再复核实际输出与头部一致（UC-30、UC-32、ADR-036）。`path` 只用于错误信息。
+///
+/// # Errors
+/// 头部或像素解码失败返回 [`AssetError::Image`]；`admit` 拒绝、解码尺寸与头部不符
+/// 或 RGBA8 长度错误返回 [`AssetError::Validation`]，原因以头部的“宽×高”开头。
+pub fn decode_png(
+    path: &Path,
+    bytes: &[u8],
+    admit: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<Image, AssetError> {
+    let reader =
+        || image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let decode_error = |source| AssetError::Image {
+        path: path.to_path_buf(),
+        source,
+    };
+    let (width, height) = reader().into_dimensions().map_err(decode_error)?;
+    let invalid = |reason: String| AssetError::Validation {
+        path: path.to_path_buf(),
+        reason: format!("{width}×{height} {reason}"),
+    };
+    admit(width, height).map_err(invalid)?;
+    let rgba = reader().decode().map_err(decode_error)?.into_rgba8();
+    let img = Image {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    };
+    if (img.width, img.height) != (width, height) {
+        return Err(invalid(format!("解码得到 {}×{}", img.width, img.height)));
+    }
+    crate::validate_image(&img, None).map_err(|issue| invalid(issue.to_string()))?;
+    Ok(img)
+}
+
 /// 资产加载错误，信息均包含完整文件路径（UC-32）。
 #[derive(thiserror::Error, Debug)]
 pub enum AssetError {
@@ -194,27 +230,11 @@ impl AssetServer {
         max_side: Option<usize>,
     ) -> Result<Image, AssetError> {
         let bytes = self.read_bytes(rel)?;
-        let reader = || {
-            image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
-        };
-        let decode_error = |source| AssetError::Image {
-            path: self.root.join(rel),
-            source,
-        };
-        let (width, height) = reader().into_dimensions().map_err(decode_error)?;
-        let invalid = |issue| AssetError::Validation {
-            path: self.root.join(rel),
-            reason: format!("{width}×{height} {issue}"),
-        };
-        crate::checked_rgba8_len(width, height, max_side).map_err(invalid)?;
-        let rgba = reader().decode().map_err(decode_error)?.into_rgba8();
-        let img = Image {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        };
-        crate::validate_image(&img, max_side).map_err(invalid)?;
-        Ok(img)
+        decode_png(&self.root.join(rel), &bytes, |width, height| {
+            crate::checked_rgba8_len(width, height, max_side)
+                .map(drop)
+                .map_err(|issue| issue.to_string())
+        })
     }
 
     /// 按扩展名读取 OGG / WAV 原始字节（不解码）。

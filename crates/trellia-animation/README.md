@@ -1,7 +1,7 @@
 # trellia-animation
 
-角色内部关节与单片段播放，见 [ADR-030](../../docs/decisions/ADR-030-character-runtime.md)。
-只需 glam，不接管场景、绘制、声音或规则事件。由宿主提供每秒 7200 单位的整数增量。
+角色层级、片段采样与双层交互，见 [ADR-030](../../docs/decisions/ADR-030-character-runtime.md) 和 [ADR-035](../../docs/decisions/ADR-035-interactive-character-runtime.md)。
+只需 glam，不读文件、图像、设备或系统时钟。时间为每秒 7200 单位的整数。
 
 ```rust
 use trellia_animation::{Affine2, Attachment, Character, Definition, Joint, Player, Slot, Vec2};
@@ -12,22 +12,39 @@ d.slots.push(Slot::new(2, 1, Attachment::new(3, Vec2::splat(32.), Vec2::splat(16
 d.order.push(2);
 let shared = Character::compile(d)?;
 let mut player = Player::new(shared.clone());
-let notices = player.advance(120)?;
-assert!(notices.is_empty());
-let pose = player.evaluate(Affine2::IDENTITY)?;
-assert_eq!(pose.parts()[0].attachment, 3);
+assert!(player.advance(120)?.is_empty());
+assert_eq!(player.evaluate(Affine2::IDENTITY)?.parts()[0].attachment, 3);
 # Ok::<(), trellia_animation::Error>(())
 ```
 
-- 每个角色编译一次。关节、插槽、附件的标识分别唯一。属性键按时刻严格递增。首键前取静止值。
-- 预览用 `Character::sample`，静默定位用 `Player::seek`。只有 `advance` 交付本次通知，超预算可拆分重试。溢出时应检查轮次或变速分母。
-- `set_attachment` 与 `set_order` 只覆盖当前实例，传入 `None` 恢复轨道。拾取从末尾反查，`Part::pick` 返回未裁剪原图坐标，不检测像素透明度。
-- 依次将附件标识解析为图片和保留区域源矩形，全部部件使用同一根深度。
+- 旧 `Definition` 编译为单个片段。`Player` 负责单片段预览：静默定位、倒放、分数倍速。
+- `Model` 一份结构绑定多个 `Clip`。片段只含稀疏 `Track`，没有轨道就不写入该属性。
 
-## 双实例演示
+```rust
+use trellia_animation::*;
 
-在仓库根目录运行 `cargo run --release -p sprites --example character_demo`。
-按 1 或 2 选择实例，空格暂停或继续，左右键静默跳转 15 格，0 重启，6 切换方向。
-3 在握拳、张手、轨道控制间切换，4 镜像，5 切换手臂遮挡。
-下方显示时刻、轮次和最近 12 个标记。A、B、C 分别位于第 0、15、45 格，只作记录。
-命令末尾加 `-- --capture` 可在 `target/character-demo/` 保存三张固定姿态的原生 PPM 截图并退出。
+let mut idle = Clip::new(10, 4800, true);
+idle.tracks.push(Track::Rotation { joint: 1, keys: vec![Key { at: 0, value: 0., curve: Curve::Linear }] });
+let mut wave = Clip::new(20, 7200, false);
+wave.tracks.push(Track::Rotation { joint: 1, keys: vec![Key { at: 0, value: 0.5, curve: Curve::Linear }] });
+wave.markers.push(Marker { at: 1800, id: 1 });
+let model = Model {
+    id: 1,
+    joints: vec![Joint::new(1, None)],
+    slots: vec![Slot::new(1, 1, Attachment::new(1, Vec2::splat(8.), Vec2::ZERO))],
+    order: vec![1],
+    clips: vec![idle, wave],
+    interaction: Some(Interaction {
+        idle: 10,
+        responses: vec![Response { trigger: 100, clip: 20, enter: 0, exit: 720, writes: vec![Property::Rotation(1)] }],
+    }),
+};
+let mut fox = Performer::new(Character::build(model)?, 1)?;
+let click = Op { instance: 1, seq: 1, at: 0, expect: None, control: Control::Trigger(100) };
+assert_eq!(fox.advance(1800, &[click])?.cues[0].event, Event::Marker(1));
+assert_eq!(fox.status().phase, Phase::Active);
+# Ok::<(), trellia_animation::Error>(())
+```
+
+- `Performer` 每次推进接收增量和有序控制，原子地交付通知，最多 4096 条，超限可拆分重试。同刻按 取消 → 替换 → 普通触发 裁决，真正打断时丢弃旧回应恰在该刻的标记和完成。`evaluate` 只求姿态，可在多遍布局中重复调用。
+- 拾取用 `Pose::hit`，按绘制逆序检查不透明度为正的部件矩形。双实例演示见 `cargo run -p sprites --example character_demo`。
