@@ -1,11 +1,11 @@
 # Trellia Animator
 
-独立的 2D 工作台。当前可以浏览目录、搜索文件名、检查元数据和操作空画布。不会解析角色、启动游戏循环或打开音频设备。
+独立的 2D 工作台。打开角色目录或 character.ron 只读检查。不会启动游戏循环或打开音频设备。
 
 从仓库根目录运行，末尾的目录可省略。
 
 ```sh
-cargo run --locked --release -p trellia-animator -- assets/demo
+cargo run --locked --release -p trellia-animator -- assets/demo/fox
 cargo test --locked -p trellia-animator --no-default-features --lib
 ```
 
@@ -24,3 +24,5 @@ assert_eq!(view.local([60., 30.]), [60., 30.]);
 ```
 
 [模块约束](../../docs/crates/trellia-animator.md) · [共享预览设计](../../docs/animation/h1.md)
+
+打开角色后搜索“手”，选择手型插槽，可查看腕关节、附件和锚点。切换绘制顺序页时最上行对应最前层。画布支持适配、镜像与关节叠加。换目录前先关闭角色。

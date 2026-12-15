@@ -40,14 +40,41 @@ impl Part {
     }
 }
 
+/// 完整层序中的当前插槽（UC-21、24）。隐藏和空槽仍可查看。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotState {
+    /// 稳定标识（UC-21）。
+    pub id: u32,
+    /// 当前附件（UC-24）。
+    pub attachment: Option<u32>,
+    /// 轨道可见性（UC-24）。
+    pub visible: bool,
+    /// 当前不透明度（UC-24）。
+    pub opacity: f32,
+}
+
 /// 可复用的采样结果，包含隐藏部件的关节（F4）。
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Pose {
     joints: Vec<(u32, Affine2)>,
     locals: Vec<Transform>,
     parts: Vec<Part>,
+    slots: Option<Vec<SlotState>>,
 }
 impl Pose {
+    /// 开启完整插槽检查。普通姿态不分配这份列表（UC-21）。
+    #[must_use]
+    pub fn inspected() -> Self {
+        Self {
+            slots: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+    /// 后至前的完整插槽，未开启检查时为空（UC-21）。
+    #[must_use]
+    pub fn slots(&self) -> &[SlotState] {
+        self.slots.as_deref().unwrap_or_default()
+    }
     /// 查询关节的逻辑变换（F4）。
     #[must_use]
     pub fn joint(&self, id: u32) -> Option<Affine2> {
@@ -152,10 +179,19 @@ impl Character {
         for &i in order {
             let s = &self.slots[i];
             let state = local.slots[i];
+            let binding = overrides.get(i).copied().flatten().or(state.attachment);
+            if let Some(slots) = &mut out.slots {
+                slots.push(SlotState {
+                    id: s.id,
+                    attachment: binding.map(|k| s.attachments[k].id),
+                    visible: state.visible,
+                    opacity: state.opacity,
+                });
+            }
             if !state.visible {
                 continue;
             }
-            let Some(idx) = overrides.get(i).copied().flatten().or(state.attachment) else {
+            let Some(idx) = binding else {
                 continue;
             };
             let a = &s.attachments[idx];
@@ -191,5 +227,8 @@ impl Pose {
         self.joints.clear();
         self.locals.clear();
         self.parts.clear();
+        if let Some(slots) = &mut self.slots {
+            slots.clear();
+        }
     }
 }

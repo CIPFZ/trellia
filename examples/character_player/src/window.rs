@@ -281,23 +281,7 @@ pub fn app(pkg: Package, options: &Options) -> Result<App, String> {
         .evaluate(Show::placement())
         .err()
         .map(|e| e.to_string());
-    let mut images = Assets::default();
-    let handles: Vec<_> = pkg
-        .pictures
-        .into_iter()
-        .map(|p| {
-            let src = Rect::from_min_size(
-                Vec2::ZERO,
-                Vec2::new(p.image.width as f32, p.image.height as f32),
-            );
-            (images.add(p.image), src)
-        })
-        .collect();
-    let sprites = pkg
-        .attachments
-        .iter()
-        .map(|(&a, &i)| (a, handles[i]))
-        .collect();
+    let (images, sprites) = crate::draw::bind(pkg.pictures, &pkg.attachments);
     let show = Show {
         performer,
         sprites,
@@ -503,24 +487,7 @@ fn draw(w: &mut World) {
         list.text(Layer::OVERLAY, Vec2::new(820., 28.), "PAUSED", 18., accent);
     }
     // 只画最近一次提交的画面；推进失败时保留它并显示原因。
-    for p in show.performer.pose().parts() {
-        let Some(&(image, src)) = show.sprites.get(&p.attachment) else {
-            continue;
-        };
-        let quad = AffineQuad {
-            origin: p.origin,
-            u: p.u,
-            v: p.v,
-        };
-        list.affine(
-            Layer::WORLD,
-            DEPTH,
-            image,
-            src,
-            quad,
-            Color::WHITE.with_alpha(p.opacity),
-        );
-    }
+    crate::draw::append(&mut list, &show.sprites, show.performer.pose(), DEPTH);
     if let Some(e) = &show.error {
         list.text(Layer::OVERLAY, Vec2::new(32., 80.), e.clone(), 16., accent);
     }

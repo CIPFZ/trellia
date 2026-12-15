@@ -57,3 +57,24 @@ fn portable_fox_index_and_silent_sampling() {
         [1, 5, 2, 3]
     );
 }
+
+#[test]
+fn hidden_hand_and_mirrored_fox_have_the_same_slot_index() {
+    use trellia_animation::{Affine2, Pose, Vec2};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox");
+    let (p, _) = character_player::inspect(&dir, &Default::default()).unwrap();
+    let mut pose = Pose::inspected();
+    for sx in [1., -1., 0.] {
+        p.character
+            .sample_clip(20, 1800, Affine2::from_scale(Vec2::new(sx, 1.)), &mut pose)
+            .unwrap();
+        assert_eq!(
+            pose.slots().iter().map(|s| s.id).collect::<Vec<_>>(),
+            [1, 4, 2, 3]
+        );
+        let hand = pose.parts().last().unwrap();
+        let point = hand.origin + (hand.u + hand.v) * 0.5;
+        let picked = pose.hit(point).map(|(k, _)| pose.parts()[k].slot);
+        assert_eq!(picked, (sx != 0.).then_some(3));
+    }
+}

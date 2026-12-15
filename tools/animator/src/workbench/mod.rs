@@ -1,5 +1,7 @@
 //! 只读目录、输入归属和单窗口布局。无游戏循环或设备初始化。
 mod canvas;
+mod character;
+use character::Document;
 mod panels;
 use egui::{self, Color32, Context, Event, Id, ImeEvent, Key, Rect, RichText, Ui};
 use std::path::PathBuf;
@@ -13,6 +15,8 @@ const MUTED: Color32 = Color32::from_rgb(157, 166, 180);
 const INK: Color32 = Color32::from_rgb(20, 47, 42);
 
 pub(super) struct Workbench {
+    pub(crate) document: Option<Document>,
+    device: trellia_egui::CanvasDevice,
     root: Option<PathBuf>,
     pub(super) entries: Vec<Entry>,
     pub(super) selected: Option<usize>,
@@ -61,6 +65,8 @@ impl Workbench {
             egui::TextureOptions::NEAREST_REPEAT,
         );
         Self {
+            document: None,
+            device: Default::default(),
             root: None,
             entries: vec![],
             selected: None,
@@ -114,7 +120,29 @@ impl Workbench {
     }
 
     pub(super) fn navigate(&mut self, path: PathBuf) {
-        if let Err(e) = self.open(path.clone()) {
+        let role = path
+            .file_name()
+            .is_some_and(|v| v == character_player::MANIFEST)
+            || path.join(character_player::MANIFEST).is_file();
+        let result = if role {
+            if self.document.is_some() {
+                Err("请先关闭当前角色再打开其他目录".to_string())
+            } else {
+                character_player::inspect(&path, &Default::default())
+                    .map_err(|e| e.to_string())
+                    .and_then(|(p, i)| Document::new(p, i))
+                    .map(|doc| {
+                        self.document = Some(doc);
+                        self.dialog = false;
+                        self.error = None;
+                        self.left = true;
+                        self.right = true;
+                    })
+            }
+        } else {
+            self.open(path.clone()).map_err(|e| e.to_string())
+        };
+        if let Err(e) = result {
             self.path = path.to_string_lossy().into_owned();
             self.error = Some(format!("无法浏览该路径 · {e}"));
             self.dialog = true;
@@ -137,7 +165,11 @@ impl Workbench {
 
     // egui 的焦点处理先于控件。组字期间先把候选确认、取消键留给输入法。
     pub(super) fn filter_input(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        self.device.observe(raw);
         if !raw.focused {
+            if let Some(d) = &mut self.document {
+                d.cancel();
+            }
             self.composing = false;
             self.wheel_on_canvas = None;
             return;

@@ -326,3 +326,21 @@ fn double_click_resets_dragged_divider() {
     frame(&mut app, &ctx, 1., vec![]);
     assert_eq!(app.canvas.left_center(), edge);
 }
+
+#[test]
+fn fox_canvas_has_all_six_textures_at_each_density() {
+    for density in [1., 1.5, 2.] {
+        let ctx = Context::default();
+        let mut app = Workbench::new(&ctx);
+        app.navigate(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox"),
+        );
+        for _ in 0..3 {
+            frame(&mut app, &ctx, density, vec![]);
+        }
+        let doc = app.document.as_ref().unwrap();
+        assert_eq!(doc.canvas.resident(), (6, 843776));
+        assert_eq!(doc.pose().parts().last().unwrap().attachment, 4);
+        assert!(doc.fault.is_none());
+    }
+}

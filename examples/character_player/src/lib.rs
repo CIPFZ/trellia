@@ -1,6 +1,8 @@
 //! G3.5～G3.6 独立角色播放器（ADR-036）。检查、回放与窗口共享同一加载器和纯求值库。
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "draw")]
+pub mod draw;
 pub mod format;
 pub mod load;
 pub mod output;

@@ -2,6 +2,7 @@
 
 use crate::{TextureIssue, TextureLimits, TextureStage};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use egui::{Color32, Mesh, Painter, Pos2, Stroke, StrokeKind, TextureHandle};
 use trellia_assets::{Assets, Handle, Image, ImageVersion};
@@ -50,6 +51,7 @@ pub(crate) struct Requested {
 pub(crate) struct TextureCache {
     pub requested: HashMap<Key, Requested>,
     pass: u64,
+    pub uploaded: u64,
     epoch: Option<ImageVersion>,
     // 本遍最先通过验证的两个绑定。仅读 ID 和尺寸，不持有额外纹理。
     ready: [Option<(Key, Binding)>; 2],
@@ -90,7 +92,24 @@ impl TextureCache {
         images: Option<&Assets<Image>>,
         limits: TextureLimits,
     ) -> HashMap<Key, TextureIssue> {
-        use std::collections::hash_map::Entry;
+        self.prepare_keys(
+            ctx,
+            cmds.iter().filter_map(|cmd| match cmd.kind {
+                DrawKind::Sprite { image, .. } | DrawKind::Affine { image, .. } => Some(image),
+                _ => None,
+            }),
+            images,
+            limits,
+        )
+    }
+
+    pub(crate) fn prepare_keys(
+        &mut self,
+        ctx: &egui::Context,
+        keys: impl Iterator<Item = Key>,
+        images: Option<&Assets<Image>>,
+        limits: TextureLimits,
+    ) -> HashMap<Key, TextureIssue> {
         // 只在换表或显式发布时扫描缓存。隐藏的有效绑定继续保留。
         let epoch = images.filter(|t| !t.is_empty()).map(Assets::image_epoch);
         if self.epoch.as_ref() != epoch {
@@ -110,12 +129,7 @@ impl TextureCache {
         let mut slots = self.ready.iter_mut();
         let mut issues = HashMap::new();
         let mut recent = [None; 2];
-        for cmd in cmds {
-            let (DrawKind::Sprite { image: key, .. } | DrawKind::Affine { image: key, .. }) =
-                cmd.kind
-            else {
-                continue;
-            };
+        for key in keys {
             if recent.contains(&Some(key)) {
                 continue;
             }
@@ -148,6 +162,7 @@ impl TextureCache {
             let Some(version) = images.and_then(|table| table.image_version(key)) else {
                 unreachable!("本遍已校验同一张只读图片表");
             };
+            self.uploaded = self.uploaded.saturating_add(img.rgba.len() as u64);
             let color = egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba);
             let texture =
                 ctx.load_texture(format!("{key:?}"), color, egui::TextureOptions::NEAREST);
