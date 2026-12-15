@@ -244,4 +244,3 @@ def full(report, probes, resources):
             continue
         with report.task("probe-"+name) as item:
             item["evidence"] = probe(report, name, probes[name], resources.get(name))
-
