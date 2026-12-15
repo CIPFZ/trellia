@@ -133,3 +133,67 @@ fn red_blue_red_checks_pixels_geometry_order_and_unrelated_bindings() {
         old = new;
     }
 }
+
+#[test]
+fn last_owner_drops_even_invisible_textures_on_next_pass() {
+    let mut w = Window::default();
+    let mut a = Assets::default();
+    let h = a.add(solid(Color32::RED, 1));
+    let first = w.show(Some(&a), &[h, h]);
+    let id = first.meshes[0].texture_id;
+    assert_eq!(first.set, [(id, Color32::RED)]);
+    for _ in 0..20 {
+        assert!(w.show(Some(&a), &[]).free.is_empty());
+    }
+    let second = w.show(Some(&a), &[h]);
+    assert!(second.set.is_empty());
+    assert_eq!(second.meshes[0].texture_id, id);
+    drop(a);
+    assert_eq!(w.show(None, &[]).free, [id]);
+    assert!(w.cache.requested.is_empty());
+    assert!(w.ctx.tex_manager().read().meta(id).is_none());
+}
+
+#[test]
+fn hidden_replacement_drops_only_old_binding_after_last_texture_reference() {
+    let mut w = Window::default();
+    let mut a = Assets::default();
+    let x = a.add(solid(Color32::RED, 1));
+    let y = a.add(solid(Color32::GREEN, 1));
+    let first = w.show(Some(&a), &[x, y]);
+    let held = w.cache.requested[&x].texture.clone();
+    let old = held.id();
+    a.replace_images(vec![(x, solid(Color32::BLUE, 1))], 2048)
+        .unwrap();
+    let single = w.show(Some(&a), &[y]);
+    assert_eq!(single.meshes[0], first.meshes[1]);
+    assert!(single.set.is_empty() && single.free.is_empty());
+    assert_eq!(w.cache.requested.len(), 1);
+    assert_eq!(
+        w.ctx.tex_manager().read().meta(old).unwrap().retain_count,
+        1
+    );
+    let next = w.show(Some(&a), &[x]);
+    assert_eq!(next.set, [(next.meshes[0].texture_id, Color32::BLUE)]);
+    assert_ne!(next.meshes[0].texture_id, old);
+    assert_eq!(first.meshes[0].texture_id, old);
+    drop(held);
+    assert_eq!(w.show(Some(&a), &[]).free, [old]);
+}
+
+#[test]
+fn repeated_group_close_reclaims_all_paths_pixels_and_bindings() {
+    let mut w = Window::default();
+    for i in 1..=100 {
+        let mut a = Assets::default();
+        let keys: Vec<_> = (0..i)
+            .map(|j| a.add_with_path(&format!("{i}/{j}"), solid(Color32::RED, 1)))
+            .collect();
+        let f = w.show(Some(&a), &keys);
+        assert_eq!(f.set.len(), i);
+        drop(a);
+        assert_eq!(w.show(None, &[]).free.len(), i);
+        assert_eq!(w.ctx.tex_manager().read().num_allocated(), 1);
+        assert!(w.cache.requested.is_empty());
+    }
+}
