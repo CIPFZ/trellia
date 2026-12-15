@@ -30,6 +30,7 @@ python3 -B scripts/verify.py full --base "$BASE"
 - `PASS` 表示实际完成，`FAIL` 表示验证失败，`BLOCKED` 表示缺条件，`NOT_REQUESTED` 表示未请求。必需检查缺条件、报告不完整或进程异常均不能通过。缺少 runner 时没有有效的本轮结果。
 - `pr` 和 `full` 用临时 Git worktree 枚举基线，候选运行全部用例。按包、目标类型、目标名和测试路径计重。文档测试保留来源、所属项和 `compile_fail` 等类型，忽略行号。检查缺失、忽略、过滤和未完成。迁移优先保留旧入口，确需移除时单列原身份、替代覆盖和评审依据。详见 [ADR-033](decisions/ADR-033-verification.md)。
 - 保护 `tests/stage1.sha256`、`tests/tests.txt`、`tests/trace.gz` 和种子 42 快照。执行前后按目标提交核对。回放单线程按 1,800 步和 4,000 步顺序逐行比较。所有入口清除 `TRELLIA_BLESS`。禁止用候选重写预期。
+- 三平台基础检查按 [ADR-037](decisions/ADR-037-animator-host.md) 核对 Animator 所在目录、默认成员集合、反向依赖与桌面功能。单独检查无默认功能库的依赖树并执行测试，再核实桌面 Release 产物。工作区测试中的 egui 输入、DPI、重排和空闲请求检查不代表实机画面、系统唤醒或 GPU 成本。
 - 每个引擎库的 README 和 `docs/crates` 下的模块指南限 50 行，至少一个非空、无重复的 `rust` 围栏示例。示例用对应库及其直接依赖编译，改动后还要用新库复验旧文档调用。
 - CI 在 Windows 和 macOS 运行 `check`，Linux 运行包含基础检查的 `pr`。PR 用事件基线和试合并，main 推送用前后提交。合入时对照两份 Job Summary 的树 ID。已知验收树时加 `--expected-tree <树 ID>` 强制核对。树不同须重验相关专项。推送前序提交缺失时不能通过比较。
 

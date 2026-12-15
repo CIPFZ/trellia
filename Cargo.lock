@@ -2843,6 +2843,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellia-animator"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "trellia-egui",
+]
+
+[[package]]
 name = "trellia-assets"
 version = "0.1.0"
 dependencies = [

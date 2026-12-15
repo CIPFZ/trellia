@@ -1,0 +1,23 @@
+[package]
+name = "trellia-animator"
+description = "Trellia Animator 独立桌面工作台"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "trellia-animator"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:egui", "dep:trellia-egui"]
+
+[dependencies]
+eframe = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+trellia-egui = { workspace = true, optional = true }
+
+[lints]
+workspace = true
