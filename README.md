@@ -15,6 +15,8 @@ cargo run --locked --release --example lane_demo
 | 无窗口模拟 | `cargo run --locked --example core_counter` |
 | 最小窗口 | `cargo run --locked --example hello_window` |
 | 绘制 1,000 个精灵 | `cargo run --locked --release --example sprites -- --count 1000` |
+| 角色关节与单片段播放 | `cargo run --locked --release -p sprites --example character_demo` |
+| 中文对话与选项 | `cargo run --locked --release -p hello_window --example dialogue` |
 | 角色播放器（点击小狐狸挥手） | `cargo run --locked --release -p character_player -- play assets/demo/fox` |
 
 ## 模块
@@ -26,6 +28,7 @@ cargo run --locked --release --example lane_demo
 | [scene](docs/crates/trellia-scene.md) | 切换场景、遮挡和暂停 |
 | [assets](docs/crates/trellia-assets.md) | 加载资源，管理路径和句柄 |
 | [gfx](docs/crates/trellia-gfx.md) | 图集、动画和绘制顺序 |
+| [animation](crates/trellia-animation/README.md) | 角色层级、附件切换与关键帧采样 |
 | [audio](docs/crates/trellia-audio.md) | 音乐、音效和播放队列 |
 | [egui](docs/crates/trellia-egui.md) | 窗口、纹理检查和按需重绘 |
 | [headless](docs/crates/trellia-headless.md) | 无窗口回放、UI 测试和快照 |
@@ -35,4 +38,4 @@ cargo run --locked --release --example lane_demo
 
 日常检查用 `python3 -B scripts/verify.py check`。
 
-[接口迁移](docs/engine-stage-1-migration.md) · [测试与性能测量](docs/verification.md) · [引擎行为](docs/engine-stage-1.md) · [架构决策](docs/decisions/) · [演示素材来源](assets/demo/SOURCES.md)
+[架构与设计路线](docs/roadmap/README.md) · [接口迁移](docs/engine-stage-1-migration.md) · [测试与性能测量](docs/verification.md) · [引擎行为](docs/engine-stage-1.md) · [架构决策](docs/decisions/) · [演示素材来源](assets/demo/SOURCES.md)
