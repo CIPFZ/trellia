@@ -1,0 +1,82 @@
+// Trellia 角色目录 1.0（ADR-036）。G3.5 固定的小狐狸样例，图片由 scripts/gen_fox.py 生成。
+// 位置为逻辑像素，Y 向下；角度为连续弧度；时间为演出单位，每秒 7200。
+(
+    format: (major: 1, minor: 0),
+    requires: ["interaction"],
+    units_per_second: 7200,
+    character: (id: 1, name: "小狐狸"),
+    images: [
+        (id: 1, path: "images/body.png", size: (400, 472)),
+        (id: 2, path: "images/forearm.png", size: (44, 108)),
+        (id: 3, path: "images/open.png", size: (68, 68)),
+        (id: 4, path: "images/fist.png", size: (52, 56)),
+        (id: 5, path: "images/eyes-open.png", size: (112, 44)),
+        (id: 6, path: "images/eyes-closed.png", size: (112, 44)),
+    ],
+    joints: [
+        (id: 1, name: "躯干", parent: None),
+        (id: 2, name: "肘", parent: Some(1), rest: (translation: (46, -54))),
+        (id: 3, name: "腕", parent: Some(2), rest: (translation: (0, -32))),
+    ],
+    slots: [
+        (id: 1, name: "躯干", joint: 1, initial: Some(1), attachments: [
+            (id: 1, image: 1, anchor: (200, 412), mount: (scale: (0.5, 0.5))),
+        ]),
+        (id: 2, name: "前臂", joint: 2, initial: Some(2), attachments: [
+            (id: 2, image: 2, anchor: (22, 86), mount: (scale: (0.5, 0.5))),
+        ]),
+        (id: 3, name: "手型", joint: 3, initial: Some(4), attachments: [
+            (id: 3, image: 3, anchor: (34, 56), mount: (scale: (0.5, 0.5))),
+            (id: 4, image: 4, anchor: (26, 44), mount: (scale: (0.5, 0.5))),
+        ]),
+        (id: 4, name: "眼睛", joint: 1, initial: Some(5), attachments: [
+            (id: 5, image: 5, anchor: (56, 274), mount: (scale: (0.5, 0.5))),
+            (id: 6, image: 6, anchor: (56, 274), mount: (scale: (0.5, 0.5))),
+        ]),
+    ],
+    order: [1, 4, 2, 3],
+    clips: [
+        (id: 10, name: "待机", duration: 4800, looping: true, tracks: [
+            Translation(joint: 1, keys: [
+                (at: 0, value: (0, 0)),
+                (at: 2400, value: (0, -2)),
+                (at: 4800, value: (0, 0)),
+            ]),
+            Attachment(slot: 4, keys: [
+                (at: 0, value: Some(5)),
+                (at: 1680, value: Some(6)),
+                (at: 1920, value: Some(5)),
+            ]),
+            Rotation(joint: 3, keys: [(at: 0, value: 0)]),
+            Attachment(slot: 3, keys: [(at: 0, value: Some(4))]),
+        ]),
+        (id: 20, name: "挥手", duration: 7200, looping: false, tracks: [
+            // 0°、30°、0°、−30°、0°
+            Rotation(joint: 3, keys: [
+                (at: 0, value: 0),
+                (at: 1800, value: 0.5235987755982988),
+                (at: 3600, value: 0),
+                (at: 5400, value: -0.5235987755982988),
+                (at: 7200, value: 0),
+            ]),
+            // 0° 到 20° 后保持
+            Rotation(joint: 2, keys: [(at: 0, value: 0), (at: 1800, value: 0.3490658503988659)]),
+            Attachment(slot: 3, keys: [(at: 1800, value: Some(3)), (at: 5400, value: Some(4))]),
+        ], markers: [(at: 1800, id: 1)]),
+    ],
+    cues: [(id: 1, name: "铃声")],
+    interaction: Some((
+        idle: 10,
+        responses: [
+            (
+                trigger: 100,
+                name: "点击",
+                clip: 20,
+                enter: 0,
+                exit: 720,
+                writes: [Rotation(2), Rotation(3), Attachment(3)],
+                reentry: Ignore,
+            ),
+        ],
+    )),
+)
