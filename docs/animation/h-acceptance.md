@@ -1,6 +1,6 @@
 # H · 编辑器与独立播放器联合验收
 
-[H1 预览](h1.md) · [H2 创作](h2.md) · [工程与交付](h2-project.md) · [G3 对照数据](g3-acceptance.md)
+[H1 预览](h1.md) · [H1 接入与放行](h1-integration.md) · [H2 创作](h2.md) · [工程与交付](h2-project.md) · [G3 对照数据](g3-acceptance.md)
 
 下表是验收设计。每项区分自动验证、实机观察和未测。计算正确、画面正确、首次使用者能够完成任务分别判定。
 
