@@ -1,0 +1,22 @@
+# trellia-animator
+
+[启动和快捷键](../../tools/animator/README.md) · [ADR-037](../decisions/ADR-037-animator-host.md) · [验收矩阵](../animation/h-acceptance.md)
+
+工具不在默认成员中。`desktop` 功能构建独立的 eframe / Glow 单窗口程序。关闭默认功能后，库只用标准库。窗口后端传递依赖音频库，浏览目录不初始化音频设备。
+
+`list` 同步枚举一层，按目录在前、平台路径排序。目录内的符号链接和特殊文件不列出。输入普通文件时浏览其所在目录并选中该文件。界面只在明确导航时刷新，筛选使用已读取的条目，列表只构造可见行。
+
+```rust
+use trellia_animator::list;
+use std::path::Path;
+fn first_file(dir: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    Ok(list(dir)?.into_iter().find(|item| !item.directory).map(|item| item.path))
+}
+assert!(first_file(Path::new("")).is_err());
+```
+
+枚举或元数据读取失败、单层超过 8192 项时保留上次目录、选项和视图。该上限只约束浏览器，独立于角色格式。浏览不读取文件正文，未校验播放目录。
+
+`View` 使用相对面板中心的 UI 点，缩放范围为 12.5%～800%。平移与指针锚定使用同一变换，DPI 交给绘制边界。棋盘共用一张 2 × 2 重复纹理。工作台不设周期刷新定时器。输入法、光标闪烁及悬停提示可以请求重绘。
+
+启动前在独立线程检查中文字面并排版，比例族使用统一的中英文基线。自定义字体失败时返回路径、字面和原因。任意文件名的字形覆盖取决于本机字体。仓库不附带字体。

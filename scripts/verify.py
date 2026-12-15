@@ -222,6 +222,7 @@ def history(report, fetch):
 
 
 def basic(report):
+    import verify_animator
     with report.task("self-test") as item:
         _, err = report.run(ROOT, *PY, "-m", "unittest", "discover", "-s", "scripts",
                             "-p", "test_verify*.py")
@@ -235,6 +236,7 @@ def basic(report):
                    "--", "-D", "warnings")
     with report.task("documentation"):
         report.run(ROOT, "cargo", "doc", "--workspace", "--no-deps", "--frozen")
+    verify_animator.check(report)
     if os.name != "nt":
         with report.task("R1-R5"):
             out, _ = report.run(ROOT, "bash", "scripts/check_deps.sh")
