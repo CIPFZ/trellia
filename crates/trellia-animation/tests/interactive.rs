@@ -1331,3 +1331,20 @@ fn pure_paths_and_silent_preview_respect_the_pose_boundary() {
         assert_eq!(a.status(), b.status());
     }
 }
+
+/// 待机跨越 2^62 个周期，每周期四条通知。先用宽整数核算，再决定是否可交付。
+#[test]
+fn oversized_marker_range_is_rejected_before_narrowing() {
+    let mut m = fox();
+    m.clips[0].duration = 1;
+    m.clips[0].tracks.clear();
+    m.clips[0].markers = vec![Marker { at: 0, id: BELL }; 4];
+    let mut p = Performer::new(Character::build(m).unwrap(), 7).unwrap();
+    let before = p.status();
+    assert_eq!(
+        p.advance(1_u64 << 62, &[]).unwrap_err(),
+        Error::TooManyNotices
+    );
+    assert_eq!(p.status(), before);
+    assert_eq!(p.advance(1, &[]).unwrap().cues.len(), 8);
+}

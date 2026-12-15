@@ -920,7 +920,8 @@ impl Performer {
             _ => {}
         }
         if deliver {
-            let count = (lt - first).max(0) as usize + (reply_range.1 - reply_range.0);
+            // 多轮标记的总数可能超过 usize，缩窄后再检查会绕过交付预算。
+            let count = (lt - first).max(0) + (reply_range.1 - reply_range.0) as i128;
             self.budget(count, None)?;
             let n = idle.markers.len() as i128;
             let (mut x, mut y) = (first, reply_range.0);
@@ -982,8 +983,8 @@ impl Performer {
     }
 
     /// 检查通知预算。instant 为同一时刻的批次：若此前通知也都在该时刻，拆分无效。
-    fn budget(&self, count: usize, instant: Option<u64>) -> Result<(), Error> {
-        if self.cues.len() + count <= MAX_NOTICES {
+    fn budget(&self, count: i128, instant: Option<u64>) -> Result<(), Error> {
+        if self.cues.len() as i128 + count <= MAX_NOTICES as i128 {
             return Ok(());
         }
         // 编译期已拒绝能确定的同刻超限，此处防御运行时的不可拆分集合，避免调用方无限重试。
@@ -1135,7 +1136,7 @@ impl Performer {
             && le > lt
         {
             let idle = &c.clips[i.idle];
-            self.budget((le - lt) as usize, Some(b))?;
+            self.budget(le - lt, Some(b))?;
             let n = idle.markers.len() as i128;
             for x in lt..le {
                 let m = idle.markers[x.rem_euclid(n) as usize];
@@ -1158,7 +1159,7 @@ impl Performer {
         let Some(r) = st.reply else { return Ok(()) };
         let clip = &c.clips[r.clip];
         if deliver && let Some((lt, le)) = pending.reply {
-            self.budget(le - lt, Some(b))?;
+            self.budget((le - lt) as i128, Some(b))?;
             for m in &clip.markers[lt..le] {
                 self.cues.push(Cue {
                     instance: self.instance,
