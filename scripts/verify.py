@@ -1,7 +1,6 @@
 """Trellia 验证入口。日常用 check，交付要求明确的基线。"""
 import argparse
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -207,19 +206,66 @@ def basic(report):
         report.tasks.append(dict(name="R1-R5", status="NOT_REQUESTED", reason="Windows"))
 
 
+def compare(report, args, src):
+    import verify_cases as cases
+    cache = ROOT/"target/verify-base"
+    with report.task("metadata"):
+        old = cases.metadata(report, src, cache)
+        new = cases.metadata(report, ROOT, ROOT/"target")
+    report.data.update(features="workspace default", coverage={})
+    for mode in ("debug", "release"):
+        before = cases.workspace(report, src, old, mode, baseline=True)
+        current = cases.workspace(report, ROOT, new, mode)
+        with report.task(mode+"-coverage"):
+            change = cases.diff(cases.flatten(before), cases.flatten(current))
+            change["missing_targets"] = sorted(before.keys()-current.keys())
+            report.data["coverage"][mode] = change
+            print(mode, change["base"], "→", change["candidate"],
+                  "+", len(change["added"]), "-", len(change["missing"]), flush=True)
+            require(not change["missing_targets"] and not change["missing"],
+                    f"缺失目标或测试：{change['missing_targets']} {change['missing'][:10]}")
+        cases.replay(report, ROOT, args.base, mode, current)
+    report.data["base_build_bytes"] = size(cache)
+
+
 def execute(report, args):
     with report.task("identity"):
         tip = git(ROOT, "rev-parse", "HEAD").decode().strip()
         tree = git(ROOT, "rev-parse", "HEAD^{tree}").decode().strip()
         dirty = bool(git(ROOT, "status", "--porcelain"))
-        report.data.update(candidate=tip, tree=tree, dirty=dirty)
+        report.data.update(candidate=tip, tree=tree, dirty=dirty, base=args.base, head=args.head or tip)
+        if args.mode == "pr":
+            require(not dirty, "候选有未提交文件")
+            validate(ROOT, args.base, tip, args.head)
+            protect(ROOT, args.base)
+            print(args.base, "→", tip, flush=True)
     if args.mode == "stage1":
         return history(report, args.fetch)
     tools(report, ROOT, args.fetch)
     basic(report)
-    with report.task("debug"):
-        out, _ = report.run(ROOT, "cargo", "test", "--workspace", "--frozen")
-        require("test result: ok." in out, "缺少测试结果")
+    if args.mode == "check":
+        from verify_cases import executed
+        with report.task("debug") as item:
+            out, _ = report.run(ROOT, "cargo", "test", "--workspace", "--frozen")
+            executed(out, item)
+            require(item["passed"], "缺少测试结果")
+        return
+    try:
+        with checkout(ROOT, args.base) as src:
+            with report.task("baseline") as item:
+                require(report.data["rustc"] == report.run(src, "rustc", "-Vv")[0].strip()
+                        and report.data["cargo"] == report.run(src, "cargo", "-V")[0].strip(),
+                        "两端工具链不同，请显式指定 RUSTUP_TOOLCHAIN")
+                if args.fetch:
+                    report.run(src, "cargo", "fetch", "--locked", extra={"CARGO_NET_OFFLINE": "false"})
+                item["temporary_bytes"] = size(src)
+            compare(report, args, src)
+            require(not git(src, "status", "--porcelain"), "执行改变了基线")
+    finally:
+        with report.task("integrity"):
+            protect(ROOT, args.base)
+            require(git(ROOT, "rev-parse", "HEAD").decode().strip() == tip
+                    and not git(ROOT, "status", "--porcelain"), "候选在验证期间发生变化")
 
 
 def main(argv):
@@ -229,9 +275,13 @@ def main(argv):
         verify_legacy.main()
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["check", "stage1"])
+    parser.add_argument("mode", choices=["check", "pr", "stage1"])
     parser.add_argument("--fetch", action="store_true", help="先按锁文件预取依赖")
+    parser.add_argument("--base", help="目标提交完整 SHA")
+    parser.add_argument("--head", help="试合并第二父提交完整 SHA")
     args = parser.parse_args(argv)
+    if bool(args.base) != (args.mode == "pr") or (args.head and not args.base):
+        parser.error("pr 要求 --base，其他模式不接受提交参数")
     report = Report(ROOT, argv)
     try:
         execute(report, args)
@@ -245,4 +295,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.modules["verify"] = sys.modules[__name__]
     sys.exit(main(sys.argv[1:]))
