@@ -37,11 +37,13 @@ def listed(text):
 def executed(text, stats=None, *, filtered=False):
     """每组均须有开头、用例结果和结尾。并发完成顺序不参与比较。"""
     groups, names = [], []
-    running = None
+    running = pending = None
     if stats is None:
         stats = {}
     stats.update(passed=0, failed=0, ignored=0, measured=0, filtered=0)
     for line in text.splitlines():
+        if pending and line == "ok":
+            line, pending = pending+"ok", None
         if start := re.fullmatch(r"running (\d+) tests?", line):
             require(running is None, "上一目标缺少结束统计")
             running = int(start[1])
@@ -49,7 +51,7 @@ def executed(text, stats=None, *, filtered=False):
             counts = list(map(int, end.groups()[1:]))
             for key, value in zip(("passed", "failed", "ignored", "measured", "filtered"), counts):
                 stats[key] += value
-            require(end[1] == "ok" and not any(counts[1:4]) and (filtered or not counts[4])
+            require(not pending and end[1] == "ok" and not any(counts[1:4]) and (filtered or not counts[4])
                     and running == counts[0] == len(names), f"第 {len(groups)+1} 组计数不符：{line}")
             groups.append(names)
             running, names = None, []
@@ -59,7 +61,9 @@ def executed(text, stats=None, *, filtered=False):
         elif line.startswith(("running ", "test result:")):
             raise ValueError(f"未知统计格式：{line}")
         elif line.startswith("test ") and " ... " in line:
-            require(re.search(r" \.\.\. (ignored|FAILED)", line), f"未知结果：{line}")
+            if not re.search(r" \.\.\. (ignored|FAILED)", line):
+                require(not pending, "上一用例缺少结束标记")
+                pending = line.split(" ... ", 1)[0]+" ... "
     require(groups and running is None, f"第 {len(groups)+1} 组缺少执行结尾")
     return groups, stats
 

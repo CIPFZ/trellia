@@ -226,6 +226,17 @@ def compare(report, args, src):
                     f"缺失目标或测试：{change['missing_targets']} {change['missing'][:10]}")
         cases.replay(report, ROOT, args.base, mode, current)
     report.data["base_build_bytes"] = size(cache)
+    import verify_tools as tools
+    tools.features(report)
+    with report.task("examples") as item:
+        item["artifacts"] = tools.check_examples(report, old, new)
+    with report.task("snippets") as item:
+        item.update(tools.snippets(report, src, old, new))
+    tools.portable(report)
+    if args.mode == "full":
+        tools.full(report, args.probe, args.resource)
+    else:
+        report.tasks.append(dict(name="platform-probes", status="NOT_REQUESTED"))
 
 
 def execute(report, args):
@@ -234,7 +245,7 @@ def execute(report, args):
         tree = git(ROOT, "rev-parse", "HEAD^{tree}").decode().strip()
         dirty = bool(git(ROOT, "status", "--porcelain"))
         report.data.update(candidate=tip, tree=tree, dirty=dirty, base=args.base, head=args.head or tip)
-        if args.mode == "pr":
+        if args.mode in ("pr", "full"):
             require(not dirty, "候选有未提交文件")
             validate(ROOT, args.base, tip, args.head)
             protect(ROOT, args.base)
@@ -275,13 +286,26 @@ def main(argv):
         verify_legacy.main()
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["check", "pr", "stage1"])
+    parser.add_argument("mode", choices=["check", "pr", "full", "stage1"])
     parser.add_argument("--fetch", action="store_true", help="先按锁文件预取依赖")
     parser.add_argument("--base", help="目标提交完整 SHA")
     parser.add_argument("--head", help="试合并第二父提交完整 SHA")
+    parser.add_argument("--probe", action="append", default=[], metavar="NAME=SCRIPT")
+    parser.add_argument("--resource", action="append", default=[], metavar="NAME=FILE")
     args = parser.parse_args(argv)
-    if bool(args.base) != (args.mode == "pr") or (args.head and not args.base):
-        parser.error("pr 要求 --base，其他模式不接受提交参数")
+    for key in ("probe", "resource"):
+        paths = {}
+        for value in getattr(args, key):
+            name, _, file = value.partition("=")
+            if not (args.mode == "full" and re.fullmatch("[a-z][a-z0-9_-]*", name)
+                    and name not in paths and file):
+                parser.error("专项仅用于 full，格式 NAME=PATH，名称不可重复")
+            paths[name] = Path(file)
+        setattr(args, key, paths)
+    if args.resource.keys()-args.probe.keys():
+        parser.error("资源须绑定对应的 --probe")
+    if bool(args.base) != (args.mode in ("pr", "full")) or (args.head and not args.base):
+        parser.error("pr 和 full 要求 --base，其他模式不接受提交参数")
     report = Report(ROOT, argv)
     try:
         execute(report, args)

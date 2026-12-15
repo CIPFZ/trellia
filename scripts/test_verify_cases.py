@@ -33,6 +33,10 @@ class Cases(unittest.TestCase):
         self.assertEqual(c.executed(text)[0], [["b", "a"]])
         self.assertEqual(c.executed(suite("", 0, 0))[0], [[]])
 
+    def test_split_diagnostics(self):
+        text = suite("test probe::wake ... frame=10\nframe=11\nok")
+        self.assertEqual(c.executed(text)[0], [["probe::wake"]])
+
     def test_incomplete(self):
         for bad in ("", "running 1 test\ntest a ... ok", suite("test a ... unknown"),
                     suite("test a ... ignored", passed=0, ignored=1), suite("", 0, 0, filtered=1),
