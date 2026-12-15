@@ -24,8 +24,10 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     copy = Path(tmp)
     for name in ["Cargo.toml", "Cargo.lock"]:
         shutil.copyfile(root / name, copy / name)
-    for name in ["crates", "examples"]:
-        shutil.copytree(root / name, copy / name, copy_function=shutil.copy)
+    # 工作区成员需齐全才能解析；基线没有 tools 时跳过。
+    for name in ["crates", "examples", "tools"]:
+        if (root / name).is_dir():
+            shutil.copytree(root / name, copy / name, copy_function=shutil.copy)
     shutil.copyfile(here / "anim.rs", copy / "crates/trellia-animation/src/main.rs")
     cmd = ["cargo", "rustc", "--frozen", "--release", "-p", "trellia-animation",
            "--bin", "trellia-animation", "--", "--check-cfg=cfg(g3)"]

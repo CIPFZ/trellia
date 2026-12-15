@@ -261,7 +261,32 @@ mod g3 {
         }
     }
 
-    /// 双层持续回应（每帧尝试触发，空闲即接受）或每 10 帧主动替换。
+    /// 让世界姿态溢出的放置，用于失败与重试场景。
+    fn overflow() -> Affine2 {
+        Affine2::from_scale(Vec2::splat(1e38))
+    }
+
+    /// 每帧一次带姿态推进；静默预览与失败重试场景用对应入口，ops 相同。
+    fn step(name: &str, p: &mut Performer, ops: &[Op], at: Affine2) -> usize {
+        match name {
+            "rehearse" => p.rehearse_with_pose(DT, ops, at).unwrap().parts().len(),
+            "retry" => {
+                // 先以溢出放置失败（不提交），再携同一输入重试成功。
+                assert!(p.advance_with_pose(DT, ops, overflow()).is_err());
+                let f = p.advance_with_pose(DT, ops, at).unwrap();
+                black_box(f.cues.len());
+                f.pose.parts().len()
+            }
+            _ => {
+                // 与窗口相同的原子路径：推进、候选姿态与通知一起提交。
+                let f = p.advance_with_pose(DT, ops, at).unwrap();
+                black_box(f.cues.len());
+                f.pose.parts().len()
+            }
+        }
+    }
+
+    /// 双层持续回应（每帧尝试触发，空闲即接受）、每 10 帧主动替换、静默预览或每帧失败后重试。
     pub fn time(name: &str, n: usize, secs: u64) {
         let c = Character::build(model(2, true)).unwrap();
         let mut list: Vec<Performer> = (0..n)
@@ -282,8 +307,7 @@ mod g3 {
                 } else if (i + k as u64) % 10 == 0 {
                     ops.push(op(k, i + 1, at, Control::Replace(CLICK)));
                 }
-                black_box(p.advance(DT, &ops).unwrap().cues.len());
-                parts += p.evaluate(place(k)).unwrap().parts().len();
+                parts += step(name, p, &ops, place(k));
             }
             parts
         });
@@ -296,8 +320,13 @@ mod g3 {
             mark(131071);
             let c = Character::build(model(clips, true)).unwrap();
             mark(131069);
-            let p = Performer::new(c.clone(), 1).unwrap();
+            let mut p = Performer::new(c.clone(), 1).unwrap();
             mark(131063);
+            // 前两次带姿态推进：交替使用的两份姿态缓冲各自达到稳态大小。
+            for _ in 0..2 {
+                black_box(p.advance_with_pose(DT, &[], place(1)).unwrap().pose.parts().len());
+            }
+            mark(131019);
             eprintln!("clips={clips}");
             drop(p);
             drop(c);
@@ -310,8 +339,8 @@ mod g3 {
                 ops.clear();
                 let at = p.status().time;
                 ops.push(op(1, i + 1, at, Control::Trigger(CLICK)));
-                black_box(p.advance(DT, &ops).unwrap().cues.len());
-                black_box(p.evaluate(place(1)).unwrap().parts().len());
+                let f = p.advance_with_pose(DT, &ops, place(1)).unwrap();
+                black_box((f.cues.len(), f.pose.parts().len()));
             };
             for i in 0..1000 {
                 frame(i, &mut p);
@@ -327,23 +356,47 @@ mod g3 {
         let mut p = Performer::new(c, 1).unwrap();
         for i in 0..100 {
             let at = p.status().time;
-            p.advance(DT, &[op(1, i + 1, at, Control::Replace(CLICK))]).unwrap();
+            p.advance_with_pose(DT, &[op(1, i + 1, at, Control::Replace(CLICK))], place(1))
+                .unwrap();
         }
         mark(131053);
         for i in 100..10_100 {
             let at = p.status().time;
-            p.advance(DT, &[op(1, i + 1, at, Control::Replace(CLICK))]).unwrap();
-            black_box(p.evaluate(place(1)).unwrap().parts().len());
+            let f = p
+                .advance_with_pose(DT, &[op(1, i + 1, at, Control::Replace(CLICK))], place(1))
+                .unwrap();
+            black_box(f.pose.parts().len());
         }
         mark(131051);
         // 第二批：确认不随替换次数增长。
         for i in 10_100..20_100 {
             let at = p.status().time;
-            p.advance(DT, &[op(1, i + 1, at, Control::Replace(CLICK))]).unwrap();
-            black_box(p.evaluate(place(1)).unwrap().parts().len());
+            let f = p
+                .advance_with_pose(DT, &[op(1, i + 1, at, Control::Replace(CLICK))], place(1))
+                .unwrap();
+            black_box(f.pose.parts().len());
         }
         mark(131049);
         eprintln!("replace generation={}", p.status().generation);
+        // 静默预览与每帧失败后重试的稳态。
+        for name in ["rehearse", "retry"] {
+            let c = Character::build(model(2, true)).unwrap();
+            let mut p = Performer::new(c, 1).unwrap();
+            let mut frame = |i: u64, p: &mut Performer| {
+                let at = p.status().time;
+                let ops = [op(1, i + 1, at, Control::Trigger(CLICK))];
+                black_box(step(name, p, &ops, place(1)));
+            };
+            for i in 0..1000 {
+                frame(i, &mut p);
+            }
+            mark(131017);
+            for i in 1000..11_000 {
+                frame(i, &mut p);
+            }
+            mark(131013);
+            eprintln!("steady {name} t={}", p.status().time);
+        }
     }
 }
 
@@ -379,7 +432,7 @@ fn main() {
             match *scenario {
                 "g2" => time_legacy(n, secs),
                 #[cfg(g3)]
-                "dual" | "interrupt" => g3::time(scenario, n, secs),
+                "dual" | "interrupt" | "rehearse" | "retry" => g3::time(scenario, n, secs),
                 _ => panic!("此构建没有场景 {scenario}"),
             }
         }

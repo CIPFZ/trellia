@@ -31,12 +31,12 @@ def timed(root, scenario, n):
 
 
 def time():
-    jobs = [(base, "g2"), (new, "g2"), (new, "dual"), (new, "interrupt")]
+    jobs = [(base, "g2"), (new, "g2"), (new, "dual"), (new, "interrupt"), (new, "rehearse"), (new, "retry")]
     rows = []
     for r in range(rounds):
         for n in (1, 100):
             # 每轮轮换顺序，避免固定先后带来的热状态偏差。
-            for root, scenario in jobs[r % 4:] + jobs[:r % 4]:
+            for root, scenario in jobs[r % len(jobs):] + jobs[:r % len(jobs)]:
                 rows.append(dict(timed(root, scenario, n), round=r))
     (dest / "time.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows))
     print("| 构建 | 场景 | 实例 | 每轮帧数 | P50 / P95 / P99 µs（三轮中位数） | P95 范围 µs | 峰值 RSS MiB |")
@@ -72,7 +72,7 @@ def memory():
         sizes = sp.run([probe(root, "plain"), "sizes"], capture_output=True, text=True, check=True).stdout.strip()
         (dest / f"memory-{root.name}.txt").write_text(out.stderr)
         rows = regions(out.stdout, [131071, 131069, 131063, 131059, 131057, 131053, 131051, 131049,
-                                    131047, 131041, 131039, 131033, 131029])
+                                    131047, 131041, 131039, 131033, 131029, 131019, 131017, 131013])
         print(f"## {root.name} {sizes}")
         print("| 起 | 止 | 申请 | 释放 | 申请字节 | 存活变化 |")
         print("|---|---|---:|---:|---:|---:|")
