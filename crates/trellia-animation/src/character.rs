@@ -116,19 +116,48 @@ pub(crate) enum OrderRef {
 }
 
 /// 合成前后的局部属性，长度与结构一致。
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Local {
     pub joints: Vec<Transform>,
     pub slots: Vec<SlotLocal>,
     pub order: OrderRef,
 }
+// 手写 clone_from：派生实现会整体重建，每帧合成都要重新分配缓冲。
+impl Clone for Local {
+    fn clone(&self) -> Self {
+        Self {
+            joints: self.joints.clone(),
+            slots: self.slots.clone(),
+            order: self.order,
+        }
+    }
+    fn clone_from(&mut self, source: &Self) {
+        self.joints.clone_from(&source.joints);
+        self.slots.clone_from(&source.slots);
+        self.order = source.order;
+    }
+}
 
 /// 每个属性是否由某层写入。
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Mask {
     pub joints: Vec<u8>,
     pub slots: Vec<u8>,
     pub order: bool,
+}
+impl Clone for Mask {
+    fn clone(&self) -> Self {
+        Self {
+            joints: self.joints.clone(),
+            slots: self.slots.clone(),
+            order: self.order,
+        }
+    }
+    fn clone_from(&mut self, source: &Self) {
+        self.joints.clone_from(&source.joints);
+        self.slots.clone_from(&source.slots);
+        self.order = source.order;
+    }
 }
 impl Mask {
     pub(crate) fn reset(&mut self, joints: usize, slots: usize) {

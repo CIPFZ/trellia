@@ -188,7 +188,7 @@ struct State {
 }
 
 /// 被接管属性的过渡起点。target 位表示朝回应过渡，否则朝实时待机释放。
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct Blend {
     from: Local,
     on: Mask,
@@ -197,6 +197,29 @@ struct Blend {
     slot_t0: Vec<[u32; 3]>,
     order_t0: u32,
     turns: Vec<f64>,
+}
+// 打断时复制过渡起点，逐字段复用已有缓冲，稳态不分配。
+impl Clone for Blend {
+    fn clone(&self) -> Self {
+        Self {
+            from: self.from.clone(),
+            on: self.on.clone(),
+            target: self.target.clone(),
+            joint_t0: self.joint_t0.clone(),
+            slot_t0: self.slot_t0.clone(),
+            order_t0: self.order_t0,
+            turns: self.turns.clone(),
+        }
+    }
+    fn clone_from(&mut self, source: &Self) {
+        self.from.clone_from(&source.from);
+        self.on.clone_from(&source.on);
+        self.target.clone_from(&source.target);
+        self.joint_t0.clone_from(&source.joint_t0);
+        self.slot_t0.clone_from(&source.slot_t0);
+        self.order_t0 = source.order_t0;
+        self.turns.clone_from(&source.turns);
+    }
 }
 
 /// 求值工作区。与状态无关，推进期间可随意覆盖。
