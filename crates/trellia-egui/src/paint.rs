@@ -4,7 +4,7 @@ use crate::{TextureIssue, TextureLimits, TextureStage};
 use std::collections::HashMap;
 
 use egui::{Color32, Mesh, Painter, Pos2, Stroke, StrokeKind, TextureHandle};
-use trellia_assets::{Assets, Handle, Image};
+use trellia_assets::{Assets, Handle, Image, ImageVersion};
 use trellia_gfx::{Color, DrawCmd, DrawKind, Rect, TextAlign, Viewport};
 
 /// 线性 `Color` → egui 显示用 sRGB `Color32`（ADR-004）。
@@ -39,6 +39,7 @@ type Key = Handle<Image>;
 
 pub(crate) struct Requested {
     pub texture: TextureHandle,
+    version: ImageVersion,
     // 后端独占此句柄，尺寸只随整张纹理的重新请求而更新。
     size: [usize; 2],
     checked_pass: u64,
@@ -49,6 +50,7 @@ pub(crate) struct Requested {
 pub(crate) struct TextureCache {
     pub requested: HashMap<Key, Requested>,
     pass: u64,
+    epoch: Option<ImageVersion>,
     // 本遍最先通过验证的两个绑定。仅读 ID 和尺寸，不持有额外纹理。
     ready: [Option<(Key, Binding)>; 2],
 }
@@ -89,6 +91,17 @@ impl TextureCache {
         limits: TextureLimits,
     ) -> HashMap<Key, TextureIssue> {
         use std::collections::hash_map::Entry;
+        // 只在换表或显式发布时扫描缓存。隐藏的有效绑定继续保留。
+        let epoch = images.filter(|t| !t.is_empty()).map(Assets::image_epoch);
+        if self.epoch.as_ref() != epoch {
+            self.requested.retain(|&key, old| {
+                images.and_then(|t| t.image_version(key)) == Some(&old.version)
+            });
+            if self.requested.is_empty() {
+                self.requested.shrink_to_fit();
+            }
+            self.epoch = epoch.cloned();
+        }
         self.pass = self.pass.wrapping_add(1);
         if self.pass == 0 {
             self.requested.clear();
@@ -132,6 +145,9 @@ impl TextureCache {
                 }
                 current.remove();
             }
+            let Some(version) = images.and_then(|table| table.image_version(key)) else {
+                unreachable!("本遍已校验同一张只读图片表");
+            };
             let color = egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba);
             let texture =
                 ctx.load_texture(format!("{key:?}"), color, egui::TextureOptions::NEAREST);
@@ -139,6 +155,7 @@ impl TextureCache {
                 key,
                 Requested {
                     texture,
+                    version: version.clone(),
                     size,
                     checked_pass: self.pass,
                 },
