@@ -83,7 +83,7 @@ G2 建议将角色姿态计算放入独立包，由宿主向 gfx 提交图片。
 | 4 | [界面与输入 · K1](../ui/README.md)、[中文排版 · K2](../ui/text.md)、[对话显示 · K3](../ui/dialogue.md) | 划分控件和排版职责，确定中文换行、字体回退、逐字显示、焦点及高 DPI 要求 |
 | 5 | 音频与资源 · 含[动画资源 F7](../animation/resources.md) | 声音如何取消与替换，图片何时加载和释放，编辑工程如何导出为稳定资源 |
 | 6 | [叙事选型 · L1](../story/README.md)、[剧情运行 · L2](../story/runtime.md)、[存档与回溯 · L3](../story/saves.md) | 怎样以稳定节点和选择推进剧情，安全处理回溯、已读状态、版本变化和外部副作用 |
-| 7 | [桌宠窗口 · M1](../desktop/README.md)、[行为与调度 · M2](../desktop/behavior.md) | 区分透明、角色拾取和系统穿透，明确拖动、多屏与休眠恢复策略，用[原生测量](../desktop/validation.md)验证常驻成本 |
+| 7 | [桌宠窗口 · M1](../desktop/README.md)、[行为与调度 · M2](../desktop/behavior.md) | 区分透明、角色拾取和系统穿透，明确拖动、多屏与休眠恢复策略，用 [J1～J8 桌面小狐狸](../desktop/companion.md)验证播放、常驻成本和平台兼容性 |
 | 8 | [Animator · F8～F9](../animation/editor.md)、[整体评审 F10](../animation/review.md) | 确定首版创作任务、UI 技术、资源边界、模块依赖和实施范围 |
 | 9 | [Story 候选工具 · L4](../story/authoring.md) | 文本文件、校验工具和可视化节点编辑器各解决什么问题，何时值得独立建设 |
 
