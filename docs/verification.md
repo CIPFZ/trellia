@@ -27,7 +27,7 @@ python3 -B scripts/verify.py
 
 ## 性能测量
 
-P2 的 [测量结果](p2-memory.md) 和 [独立检出复跑](../scripts/p2/README.md) 使用 G1 主线的实际测试清单，对照旧行为、排序分配和纹理释放。
+P2 [独立检出复跑](../scripts/p2/README.md) 按传入基线的实际测试清单检查回归。[验收结果](p2-memory.md) 分列 G1 性能对照、G2 联合验证与 Mac 原生窗口验证。
 
 以下命令在仓库根目录运行。性能采样使用 macOS 计数器，每次选新的输出目录，避免同时运行其他采样。
 
