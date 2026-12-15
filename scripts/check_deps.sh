@@ -62,7 +62,9 @@ checked = 0
 for pkg in meta["packages"]:
     name = pkg["name"]
     manifest = pkg["manifest_path"].replace("\\", "/")
-    if name in ALLOWED:
+    if name == "trellia-animator" and manifest == meta["workspace_root"].replace("\\", "/") + "/tools/animator/Cargo.toml":
+        allowed, rule = {"eframe", "egui", "trellia-egui"}, "ADR-037"
+    elif name in ALLOWED:
         allowed, rule = ALLOWED[name]
     elif "/examples/" in manifest:
         allowed, rule = EXAMPLE_ALLOWED

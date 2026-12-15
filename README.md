@@ -18,6 +18,8 @@ cargo run --locked --release --example lane_demo
 | 角色关节与单片段播放 | `cargo run --locked --release -p sprites --example character_demo` |
 | 中文对话与选项 | `cargo run --locked --release -p hello_window --example dialogue` |
 
+独立工具 [Trellia Animator](tools/animator/README.md) 可用 `cargo run --locked --release -p trellia-animator` 启动。
+
 ## 模块
 
 | 模块 | 用途 |

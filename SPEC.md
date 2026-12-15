@@ -206,6 +206,8 @@ Trellia 是一个用纯 Rust 编写的轻量 2D 游戏框架，面向"固定视�
 | R4 | 游戏层的 `pvz-core` 只允许依赖 `trellia-core`。这是模拟层 headless 可测的根本保障。 |
 | R5 | 后端 crate 禁止被框架层 crate 依赖。 |
 
+工作区独立工具按 [ADR-037](docs/decisions/ADR-037-animator-host.md) 单向使用引擎。R3 仅为 `tools/animator` 的 `trellia-animator` 桌面功能登记 `eframe`、`egui` 和 `trellia-egui`，不改变引擎、游戏与示例的依赖规则。
+
 CI 中以脚本检查各 crate 的 `Cargo.toml` `[dependencies]` 是否符合上表（实现方式：`cargo metadata` + 白名单比对）。
 
 关于 UI 的决策说明：Trellia 将 `egui` 指定为内置 UI 工具包（类比 Godot 的 Control 节点），HUD、菜单、卡槽等 UI 直接使用 egui 编写；世界内绘制（精灵、特效）走 `DrawList` 抽象以保证渲染后端可替换。`egui` 核心 crate 不依赖窗口系统，headless 后端可用 `egui::Context::run` 驱动 UI 逻辑而不渲染，因此该决策不破坏 headless 可测性。
