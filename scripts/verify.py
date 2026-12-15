@@ -139,7 +139,8 @@ class Report:
         stdout = (self.out/log).read_text(encoding="utf8")
         stderr = (self.out/err).read_text(encoding="utf8", errors="replace")
         if result.returncode and not allow_failure:
-            if "--offline" in stderr or "--frozen was specified" in stderr or "offline mode" in stderr:
+            if "offline mode" in stderr or ("HTTP request" in stderr and
+                                             ("--offline" in stderr or "--frozen" in stderr)):
                 raise Blocked(f"离线依赖缺失，先执行 cargo fetch --locked，详见 {err}")
             raise RuntimeError(f"{name} 退出 {result.returncode}，见 {log} 和 {err}\n"
                                + (stdout[-400:] + stderr[-900:]))
@@ -198,6 +199,8 @@ def tools(report, root, fetch):
 
 def history(report, fetch):
     report.data["anchor"] = ANCHOR
+    with report.task("anchor"):
+        revision(ROOT, ANCHOR)
     with checkout(ROOT, ANCHOR) as src:
         tools(report, src, fetch)
         with report.task("stage1") as item:
@@ -210,6 +213,8 @@ def history(report, fetch):
                     require(evidence in out, evidence)
                 require(out.count("5800 identical rows") == 2, "历史回放不完整")
                 protect(src, ANCHOR)
+                item.update(inputs=109, debug=361, release=361, rows=5800, documents=18,
+                            artifacts="legacy")
             finally:
                 if (src/"target/verify").is_dir():
                     shutil.copytree(src/"target/verify", report.out/"legacy")
@@ -276,7 +281,8 @@ def execute(report, args):
         tip = git(ROOT, "rev-parse", "HEAD").decode().strip()
         tree = git(ROOT, "rev-parse", "HEAD^{tree}").decode().strip()
         dirty = bool(git(ROOT, "status", "--porcelain"))
-        report.data.update(candidate=tip, tree=tree, dirty=dirty, base=args.base, head=args.head or tip)
+        report.data.update(candidate=tip, tree=tree, dirty=dirty, base=args.base, head=args.head or tip,
+                           features="workspace default", rustflags=os.environ.get("RUSTFLAGS", ""))
         if args.mode in ("pr", "full"):
             require(not dirty, "候选有未提交文件")
             validate(ROOT, args.base, tip, args.head)

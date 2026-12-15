@@ -1,5 +1,4 @@
 """仅在临时仓库中改写夹具。"""
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -114,3 +113,15 @@ class Repository(unittest.TestCase):
         v.verify_tree(actual, actual)
         with self.assertRaises(ValueError):
             v.verify_tree(actual, "0"*40)
+
+    def test_empty_cache(self):
+        r = v.Report(self.root, ["check"])
+        with self.assertRaisesRegex(v.Blocked, "cargo fetch"):
+            r.run(v.ROOT, "cargo", "metadata", "--format-version=1", "--frozen",
+                  extra={"CARGO_HOME": str(self.root/"empty")})
+
+    def test_job_summary_write(self):
+        r = v.Report(self.root, ["check"])
+        with self.assertRaises(OSError):
+            r.finish(self.root)
+        self.assertFalse((r.out/"summary.json").exists())

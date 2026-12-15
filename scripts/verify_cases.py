@@ -61,10 +61,11 @@ def executed(text, stats=None, *, filtered=False):
         elif line.startswith(("running ", "test result:")):
             raise ValueError(f"未知统计格式：{line}")
         elif line.startswith("test ") and " ... " in line:
+            require(running is not None, f"结果在目标范围外：{line}")
             if not re.search(r" \.\.\. (ignored|FAILED)", line):
                 require(not pending, "上一用例缺少结束标记")
                 pending = line.split(" ... ", 1)[0]+" ... "
-    require(groups and running is None, f"第 {len(groups)+1} 组缺少执行结尾")
+    require(groups and running is None and not pending, f"第 {len(groups)+1} 组缺少执行结尾")
     return groups, stats
 
 
@@ -187,13 +188,21 @@ def workspace(report, root, packages, mode, *, baseline=False):
         out, err = report.run(root, *cmd, "--", "--format", "pretty", allow_failure=True)
         rc = item["commands"][-1]["code"]
         try:
-            groups, _ = executed(out, item)
+            try:
+                groups, _ = executed(out, item)
+            except ValueError as exc:
+                started = [line.strip() for line in err.splitlines()
+                           if line.strip().startswith(("Running ", "Doc-tests "))]
+                n = len(re.findall(r"^test result: ok\.", out, re.M))
+                target_name = targets[n] if n < len(targets) else "rustdoc"
+                raise ValueError(f"{target_name}，退出 {rc}，最后启动 {started[-1:]}：{exc}") from exc
             require(not rc, f"测试进程退出 {rc}")
             actual = identities(root, groups, order(root, err, bins, docs), docs)
             for key, expected in counts.items():
                 require(actual[key] == expected, f"{key} 清单与执行不符 {diff(expected, actual[key])}")
             require(counts.get("trellia-headless/test/lane_demo", {}).get("lane_demo_determinism"),
                     "缺少种子 42 golden 测试")
+            item["results"] = {k: sum(v.values()) for k, v in actual.items()}
             item["golden"] = "PASS"
         finally:
             item["unexecuted"] = max(0, item["enumerated"]-sum(

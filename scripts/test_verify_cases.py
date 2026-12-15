@@ -46,7 +46,7 @@ class Cases(unittest.TestCase):
 
     def test_docs(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             file = root / "lib.rs"
             file.write_text("/// ```compile_fail\n\n/// ```compile_fail\n/// ```rust\n")
             keys = [c.doc_key(root, f"lib.rs - Foo (line {n})") for n in (1, 3, 4)]
@@ -62,3 +62,58 @@ class Cases(unittest.TestCase):
                     rows[:3]+[rows[3]+b"!"]+rows[4:], rows[:3]+[rows[2]]+rows[4:]):
             with self.assertRaisesRegex(ValueError, "回放"):
                 c.trace(rows, bad)
+
+
+    def test_real_cargo(self):
+        """真实 stable 枚举，两个同名、零测试目标、文档类型及失败进程。"""
+        import verify as v
+        with tempfile.TemporaryDirectory(prefix="工作区 with spaces ") as tmp:
+            root = Path(tmp).resolve()
+            manifest = root/"Cargo.toml"
+            manifest.write_text('[workspace]\nmembers=["one","two"]\nresolver="3"\n')
+            for name in ("one", "two"):
+                src = root/name/"src"
+                src.mkdir(parents=True)
+                (src.parent/"Cargo.toml").write_text(
+                    f'[package]\nname="{name}"\nversion="0.1.0"\nedition="2024"\n')
+                (src/"lib.rs").write_text(
+                    "//! ```compile_fail\n//! undefined();\n//! ```\n"
+                    "//! ```\n//! assert!(true);\n//! ```\n#[test] fn same() {}\n")
+            (root/"one/tests").mkdir()
+            (root/"one/tests/empty.rs").write_text("")
+            r = v.Report(root, ["check"])
+            r.run(root, "cargo", "generate-lockfile", "--offline")
+            meta = c.metadata(r, root, root/"target")
+            before = c.workspace(r, root, meta, "debug", baseline=True)
+            self.assertEqual(before["one/test/empty"], Counter())
+            self.assertEqual(before["one/lib/one"], before["two/lib/two"])
+            self.assertEqual(sum(c.flatten(before).values()), 6)
+            self.assertEqual(sum("compile_fail" in k for k in c.flatten(before)), 2)
+            p = root/"one/src/lib.rs"
+            p.write_text("\n"+p.read_text().replace("fn same", "fn renamed"))
+            after = c.workspace(r, root, meta, "debug", baseline=True)
+            change = c.diff(c.flatten(before), c.flatten(after))
+            self.assertEqual(change["missing"], ["one/lib/one/same"])
+            self.assertEqual(change["added"], ["one/lib/one/renamed"])
+            p.write_text("#[test] #[ignore] fn same() {}")
+            text, _ = r.run(root, "cargo", "test", "--frozen", "--workspace")
+            stats = {}
+            with self.assertRaises(ValueError):
+                c.executed(text, stats)
+            self.assertEqual(stats["ignored"], 1)
+            p.write_text("#[test] fn same() { std::process::exit(5); }")
+            with self.assertRaises(RuntimeError):
+                r.run(root, "cargo", "test", "--frozen", "--workspace")
+
+    def test_unrecognized_trailer(self):
+        with self.assertRaises(ValueError):
+            c.executed(suite("test a ... ok")+"test b ... weird\n")
+
+    def test_target_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bins = {root/"a":"p/lib/a", root/"b":"q/lib/b"}
+            self.assertEqual(c.order(root, "Running x (b)\nwarning\nRunning y (a)", bins, {}),
+                             ["q/lib/b","p/lib/a"])
+            with self.assertRaises(ValueError):
+                c.order(root, "Running x (b)\nRunning x (b)", bins, {})
