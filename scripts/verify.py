@@ -1,138 +1,248 @@
-"""Offline checks for a fresh source tree. Run cargo fetch --locked first."""
-from collections import Counter
-import gzip
+"""Trellia 验证入口。日常用 check，交付要求明确的基线。"""
+import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import traceback
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "target/verify"
-os.chdir(ROOT)
-os.environ.update(CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(ROOT/"target"),
-                  CARGO_BUILD_BUILD_DIR=str(ROOT/"target/a2-build"),
-                  RUSTDOCFLAGS="-D warnings", PYTHONDONTWRITEBYTECODE="1")
-for name in ("TRELLIA_ASSETS", "TRELLIA_BLESS", "TRELLIA_C1_TRACE"):
-    os.environ.pop(name, None)
+ANCHOR = "dc1858baa109cf359cf39a8fac200eecb270bfbc"
+PROTECTED = ("tests/stage1.sha256", "tests/tests.txt", "tests/trace.gz",
+             "tests/golden/lane_demo_seed42.snap")
+PY = (sys.executable, "-B")
 
 
-def check(ok, detail):
-    if not ok:
-        raise ValueError(detail)
+class Blocked(Exception):
+    """必需工具、Git 对象或离线缓存不可用。"""
 
 
-def run(*cmd, log=None, env=None):
-    if not log:
-        subprocess.run(cmd, check=True, env=env)
-        return
-    with (OUT/log).open("w") as f, (OUT/(log+".err")).open("w") as err:
-        result = subprocess.run(cmd, stdout=f, stderr=err, env=env)
-    text = (OUT/log).read_text()
-    if result.returncode:
-        print(text[-1200:], (OUT/(log+".err")).read_text()[-1200:], file=sys.stderr)
-        raise RuntimeError(f"{cmd[0]} failed, see {OUT/log}")
-    return text
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
-def inputs():
-    entries = Path("tests/stage1.sha256").read_text().splitlines()
-    for line in entries:
-        digest, name = line.split("  ", 1)
-        check(hashlib.sha256(Path(name).read_bytes()).hexdigest() == digest, name)
-    check(not Path("crates/trellia-egui/src/input_map.rs").exists(), "old input mapper")
-    print(len(entries), "stage 1 inputs match", flush=True)
+def git(root, *args):
+    return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE)
 
 
-def workspace():
-    names = Counter(Path("tests/tests.txt").read_text().splitlines())
-    check(sum(names.values()) == 361, "reference tests")
-    ref = gzip.decompress(Path("tests/trace.gz").read_bytes()).splitlines()
-    check(len(ref) == 5800, "reference trace")
-    for profile, flags in (("debug", []), ("release", ["--release"])):
-        text = run("cargo", "test", "--frozen", "--workspace", *flags, log=profile+".log")
-        found = Counter(re.findall(r"^test (.+?) \.\.\. ok$", text, re.M))
-        check(found == names, (profile, names-found, found-names))
-        check(not re.search(r"[1-9]\d* (?:failed|ignored);", text), profile)
-        trace = run("cargo", "test", "--frozen", *flags, "-p", "trellia-headless",
-                    "--test", "c1_lane", "replay::", "--", "--nocapture", "--test-threads=1",
-                    env=dict(os.environ, TRELLIA_C1_TRACE="1"), log=profile+"-trace.log")
-        trace += (OUT/(profile+"-trace.log.err")).read_text()
-        rows = re.findall(rb"C3/(?:4000|1800)/\d+ Tick .*", trace.encode())
-        check(len(rows) == len(ref), "trace length")
-        for i, (expected, actual) in enumerate(zip(ref, rows), 1):
-            check(expected == actual, f"{profile} trace row {i}")
-        print(profile, "361 passed, 0 failed, 0 ignored, 5800 identical rows", flush=True)
+def revision(root, sha):
+    require(re.fullmatch("[0-9a-f]{40}", sha) and sha != "0"*40, f"需要完整提交 SHA：{sha}")
+    try:
+        require(git(root, "cat-file", "-t", sha).strip() == b"commit", sha)
+    except subprocess.CalledProcessError as exc:
+        raise Blocked(f"缺少 Git 提交 {sha}，请获取完整历史") from exc
 
 
-def snippets():
-    # Use the facade's default features and Cargo's exact artifact paths.
-    data = subprocess.check_output(["cargo", "build", "--frozen", "-p", "trellia",
-                                    "--message-format=json-render-diagnostics"], text=True)
-    args = []
-    paths = set()
-    for row in map(json.loads, data.splitlines()):
-        if row["reason"] != "compiler-artifact":
-            continue
-        name = row["target"]["name"]
-        for file in map(Path, row["filenames"]):
-            if file.suffix in (".rlib", ".dylib", ".so"):
-                paths.add(file.parent)
-                if name.startswith("trellia") or name == "anyhow":
-                    args.extend(["--extern", f"{name}={file}"])
-    for path in paths:
-        args.extend(["-L", f"dependency={path}"])
-    docs = sorted(Path("crates").glob("*/README.md")) + sorted(Path("docs/crates").glob("*.md"))
-    check(len(docs) == 18, docs)
-    for doc in docs:
-        text = doc.read_text()
-        check(len(text.splitlines()) <= 50 and "```rust" in text, doc)
-        log = run("rustdoc", "--test", "--edition=2024", str(doc), *args,
-                  log=doc.parent.name+"-"+doc.stem+".log")
-        check("1 passed; 0 failed; 0 ignored" in log, doc)
-    print("18 module examples verified", flush=True)
+def validate(root, base, tip, head=None):
+    revision(root, base)
+    require(base != tip, "基线与候选相同")
+    try:
+        git(root, "merge-base", "--is-ancestor", base, tip)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("基线不是候选祖先，检查浅克隆和主线前进") from exc
+    if head:
+        revision(root, head)
+        parents = git(root, "show", "-s", "--format=%P", tip).decode().split()
+        require(head != base and parents == [base, head], f"试合并父提交不匹配：{parents}")
 
 
-def main():
-    OUT.mkdir(exist_ok=True, parents=True)
-    inputs()
-    if sys.argv[1:] == ["--inputs"]:
-        return
-    check(not sys.argv[1:], "usage: python3 -B scripts/verify.py [--inputs]")
-    run("cargo", "fmt", "--all", "--", "--check")
-    run("cargo", "clippy", "--frozen", "--workspace", "--all-targets", "--", "-D", "warnings")
-    run("cargo", "build", "--workspace", "--frozen")
-    run("cargo", "doc", "--workspace", "--no-deps", "--frozen")
-    run("./scripts/check_deps.sh")
-    run("cargo", "build", "--frozen", "--release", "--workspace", "--examples")
-    for name in ("core_counter", "hello_window", "sprites", "lane_demo"):
-        check(os.access(ROOT/"target/release/examples"/name, os.X_OK), name)
-    for mode in ([], ["--no-default-features"], ["--no-default-features", "--features", "egui"],
-                 ["--no-default-features", "--features", "devtools"]):
-        run("cargo", "build", "--frozen", "--release", "-p", "trellia", *mode)
-    run("cargo", "build", "--frozen", "--release", "-p", "trellia-core")
-    workspace()
-    for name, script, count in (("e1-wake", "run", 10), ("e2-wake", "build", 2)):
-        output = run(sys.executable, "-B", f"docs/baselines/{name}/{script}.py",
-                     "test", log=name+".log")
-        check(output.count(f"test result: ok. {count} passed; 0 failed; 0 ignored;") == 2, name)
-        print(name, count, "passed in debug and release", flush=True)
-    snippets()
-    for folder in ("scripts", "docs/baselines"):
-        for path in Path(folder).rglob("*.py"):
-            compile(path.read_bytes(), str(path), "exec")
-        for path in Path(folder).rglob("*.sh"):
-            run("bash" if "bash" in path.read_text().splitlines()[0] else "zsh", "-n", str(path))
-    for test in ("scripts/a2/test_summary.py", "scripts/test_texture_budget.py"):
-        run(sys.executable, "-B", "-m", "unittest", "discover", "-s", str(Path(test).parent), "-p", Path(test).name)
-    run("scripts/e5/verify.sh")
-    run(sys.executable, "-B", "-c", "import sys; sys.path.insert(0,'scripts/a2'); import run; run.build()",
-        env=dict(os.environ, TRELLIA_ASSETS=str(ROOT/"assets")))
-    inputs()
-    print("Stage 1 checks passed")
+def protect(root, base):
+    for name in PROTECTED:
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and
+                path.read_bytes() == git(root, "show", f"{base}:{name}"), f"保护文件变化：{name}")
+
+
+@contextmanager
+def checkout(root, sha):
+    revision(root, sha)
+    with tempfile.TemporaryDirectory(prefix="trellia-") as tmp:
+        src = Path(tmp).resolve() / "src"
+        git(root, "worktree", "add", "--quiet", "--detach", str(src), sha)
+        try:
+            yield src
+        finally:
+            git(root, "worktree", "remove", "--force", str(src))
+
+
+def environment(target):
+    env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never",
+               CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target / "a2-build"),
+               RUSTDOCFLAGS="-D warnings", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    for key in ("TRELLIA_ASSETS", "TRELLIA_BLESS", "TRELLIA_C1_TRACE", "RUST_TEST_NOCAPTURE",
+                "CARGO_ENCODED_RUSTDOCFLAGS", "PYTHONOPTIMIZE"):
+        env.pop(key, None)
+    return env
+
+
+def size(path):
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+class Report:
+    def __init__(self, root, args):
+        self.root = root
+        self.start = time.monotonic()
+        self.out = root / "target/verify" / (time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:10])
+        self.out.mkdir(parents=True)
+        self.tasks = []
+        self.data = dict(schema=1, run=self.out.name, scope=args[0], platform=platform.platform(),
+                         python=platform.python_version(), tasks=self.tasks, status="FAIL",
+                         rerun=shlex.join(["python3", "-B", "scripts/verify.py", *args]))
+        self.current = None
+        self.serial = 0
+
+    @contextmanager
+    def task(self, name):
+        item = dict(name=name, status="FAIL", commands=[])
+        self.tasks.append(item)
+        start = time.monotonic()
+        self.current = item
+        print("→", name, flush=True)
+        try:
+            yield item
+            item["status"] = "PASS"
+        except BaseException as exc:
+            item.update(status="BLOCKED" if isinstance(exc, Blocked) else "FAIL", reason=str(exc))
+            raise
+        finally:
+            item["seconds"] = round(time.monotonic()-start, 3)
+            self.current = None
+
+    def run(self, root, *command, extra=None, target=None, allow_failure=False):
+        self.serial += 1
+        name = f"{self.serial:03d}-{self.current['name'] if self.current else 'process'}"
+        env = environment(target or root / "target")
+        env.update(extra or {})
+        log, err = name + ".log", name + ".err"
+        record = dict(argv=list(map(str, command)), stdout=log, stderr=err)
+        if self.current:
+            self.current["commands"].append(record)
+        start = time.monotonic()
+        with (self.out/log).open("wb") as out, (self.out/err).open("wb") as errors:
+            try:
+                result = subprocess.run(command, cwd=root, env=env, stdout=out, stderr=errors)
+            except FileNotFoundError as exc:
+                raise Blocked(f"缺少入口 {command[0]}") from exc
+        record.update(code=result.returncode, seconds=round(time.monotonic()-start, 3))
+        stdout = (self.out/log).read_text(encoding="utf8")
+        stderr = (self.out/err).read_text(encoding="utf8", errors="replace")
+        if result.returncode and not allow_failure:
+            if "--offline" in stderr or "--frozen was specified" in stderr or "offline mode" in stderr:
+                raise Blocked(f"离线依赖缺失，先执行 cargo fetch --locked，详见 {err}")
+            raise RuntimeError(f"{name} 退出 {result.returncode}，见 {log} 和 {err}\n"
+                               + (stdout[-400:] + stderr[-900:]))
+        return stdout, stderr
+
+    def finish(self):
+        self.data.update(seconds=round(time.monotonic()-self.start, 3), log_bytes=size(self.out))
+        path = self.out / "summary.json"
+        raw = (json.dumps(self.data, ensure_ascii=False, indent=2)+"\n").encode()
+        temp = path.with_suffix(".tmp")
+        require(temp.write_bytes(raw) == len(raw) and temp.read_bytes() == raw, "报告写入不完整")
+        temp.replace(path)
+        print(self.data["status"], self.data["seconds"], "s", path, flush=True)
+
+
+def tools(report, root, fetch):
+    with report.task("environment"):
+        for tool, flag in (("rustc", "-Vv"), ("cargo", "-V"), ("git", "--version")):
+            result = report.run(root, tool, flag)[0].strip()
+            require(result, f"{tool} 未返回版本")
+            report.data[tool] = result
+        if fetch:
+            report.run(root, "cargo", "fetch", "--locked", extra={"CARGO_NET_OFFLINE": "false"})
+
+
+def history(report, fetch):
+    report.data["anchor"] = ANCHOR
+    with checkout(ROOT, ANCHOR) as src:
+        tools(report, src, fetch)
+        with report.task("stage1") as item:
+            if sys.platform != "darwin":
+                raise Blocked("历史脚本需要 macOS、zsh 和系统工具")
+            try:
+                out, _ = report.run(src, *PY, "scripts/verify.py")
+                for evidence in ["109 stage 1 inputs match", "18 module examples verified",
+                                 "Stage 1 checks passed", "debug 361 passed", "release 361 passed"]:
+                    require(evidence in out, evidence)
+                require(out.count("5800 identical rows") == 2, "历史回放不完整")
+                protect(src, ANCHOR)
+            finally:
+                if (src/"target/verify").is_dir():
+                    shutil.copytree(src/"target/verify", report.out/"legacy")
+                item["temporary_bytes"] = size(src)
+
+
+def basic(report):
+    with report.task("self-test") as item:
+        _, err = report.run(ROOT, *PY, "-m", "unittest", "discover", "-s", "scripts",
+                            "-p", "test_verify*.py")
+        match = re.search(r"Ran ([1-9]\d*) tests?", err)
+        require(match and err.strip().endswith("OK"), "验证器自测没有执行")
+        item["passed"] = int(match[1])
+    with report.task("fmt"):
+        report.run(ROOT, "cargo", "fmt", "--all", "--", "--check")
+    with report.task("clippy"):
+        report.run(ROOT, "cargo", "clippy", "--frozen", "--workspace", "--all-targets",
+                   "--", "-D", "warnings")
+    with report.task("documentation"):
+        report.run(ROOT, "cargo", "doc", "--workspace", "--no-deps", "--frozen")
+    if os.name != "nt":
+        with report.task("R1-R5"):
+            out, _ = report.run(ROOT, "bash", "scripts/check_deps.sh")
+            require("R1 ～ R5" in out, "缺少依赖检查结果")
+    else:
+        report.tasks.append(dict(name="R1-R5", status="NOT_REQUESTED", reason="Windows"))
+
+
+def execute(report, args):
+    with report.task("identity"):
+        tip = git(ROOT, "rev-parse", "HEAD").decode().strip()
+        tree = git(ROOT, "rev-parse", "HEAD^{tree}").decode().strip()
+        dirty = bool(git(ROOT, "status", "--porcelain"))
+        report.data.update(candidate=tip, tree=tree, dirty=dirty)
+    if args.mode == "stage1":
+        return history(report, args.fetch)
+    tools(report, ROOT, args.fetch)
+    basic(report)
+    with report.task("debug"):
+        out, _ = report.run(ROOT, "cargo", "test", "--workspace", "--frozen")
+        require("test result: ok." in out, "缺少测试结果")
+
+
+def main(argv):
+    if not argv or argv == ["--inputs"]:
+        print("旧入口严格核对当前目录。日常使用 check，历史复现使用 stage1。", file=sys.stderr)
+        import verify_legacy
+        verify_legacy.main()
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["check", "stage1"])
+    parser.add_argument("--fetch", action="store_true", help="先按锁文件预取依赖")
+    args = parser.parse_args(argv)
+    report = Report(ROOT, argv)
+    try:
+        execute(report, args)
+        report.data["status"] = "PASS"
+    except BaseException as exc:
+        report.data.update(status="BLOCKED" if isinstance(exc, Blocked) else "FAIL", reason=str(exc))
+        (report.out/"failure.log").write_text(traceback.format_exc(), encoding="utf8")
+        print(exc, file=sys.stderr)
+    report.finish()
+    return int(report.data["status"] != "PASS")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))
