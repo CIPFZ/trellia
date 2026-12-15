@@ -10,6 +10,10 @@ autobins = false
 name = "hello_window"
 path = "src/main.rs"
 
+[[example]]
+name = "dialogue"
+path = "src/dialogue_main.rs"
+
 [dependencies]
 trellia = { workspace = true, features = ["egui"] }
 
