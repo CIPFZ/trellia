@@ -5,19 +5,20 @@
 /// 游戏逻辑中的时长一律以 tick 为单位；FixedUpdate 系统禁止读取 `real_dt`（SPEC.md 12.1）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Time {
-    /// 固定步长秒数，恒为 `1.0 / 60.0`。只读。
+    /// 固定步长秒数，恒为 `1.0 / 60.0`。只读。调度与插值使用 [`Time::FIXED_DT`]，外部写入不改变步长。
     pub fixed_dt: f32,
     /// 自 Startup 起已执行的 tick 总数。
     pub fixed_tick: u64,
     /// 已渲染帧数（每次 `App::frame` 结束时 +1）。
     pub frame: u64,
-    /// 本帧真实秒数（未缩放，未钳制）。
+    /// 本帧真实秒数（未缩放，未钳制）。保留宿主原值，统计前应检查有限性。
     pub real_dt: f32,
-    /// 时间缩放，默认 1.0；App 使用时钳制到 `[0.0, 4.0]`。
+    /// 时间缩放原值，默认 1.0。App 仅对有限值钳制到 `[0.0, 4.0]`。
+    /// 真实秒数、倍率、乘积或累加结果非有限时，跳过本帧普通累加并保留余量。
     pub time_scale: f32,
     /// 本次外帧实际执行的 tick 数，不含帧外 step_ticks（UC-70）。
     pub ticks_this_frame: u32,
-    /// 本帧冻结、单步或跨暂停恢复而未累加的真实秒数，未缩放（UC-11）。
+    /// 本帧冻结、单步或跨暂停恢复而未累加的真实秒数，未缩放（UC-11）。非有限间隔记零。
     pub discarded_real_dt: f32,
     /// 本帧达到追帧上限后舍弃的模拟秒数，已缩放（UC-10）。
     pub dropped_simulation_dt: f32,

@@ -175,14 +175,30 @@ fn stats_system(world: &mut World) {
         scenes.extend(stack.iter_names());
     }
     let state = world.resources.expect_mut::<DevtoolsState>();
-    if state.real_dts.len() == 60 {
-        state.real_dts.pop_front();
+    if time.real_dt.is_finite() {
+        if state.real_dts.len() == 60 {
+            state.real_dts.pop_front();
+        }
+        state.real_dts.push_back(time.real_dt);
     }
-    state.real_dts.push_back(time.real_dt);
     state.ticks_this_frame = time.ticks_this_frame;
     state.entities = entities;
     state.draw_cmds = draw_cmds;
     state.scenes = scenes;
+}
+
+fn frame_metrics(samples: &VecDeque<f32>) -> (f64, f64) {
+    let count = samples.len().max(1);
+    let avg = samples.iter().sum::<f32>() / count as f32;
+    let fps = if avg > 0.0 { 1.0 / avg } else { 0.0 };
+    let ms = avg * 1000.0;
+    if fps.is_finite() && ms.is_finite() {
+        return (fps.into(), ms.into());
+    }
+
+    // 仅在求和、换算或倒数溢出时扩大精度，保留普通样本原来的舍入结果。
+    let avg = samples.iter().copied().map(f64::from).sum::<f64>() / count as f64;
+    (if avg > 0.0 { 1.0 / avg } else { 0.0 }, avg * 1000.0)
 }
 
 fn devtools_ui(world: &mut World, ctx: &egui::Context) {
@@ -194,7 +210,7 @@ fn devtools_ui(world: &mut World, ctx: &egui::Context) {
     }
     // 面板显示实时统计。重排会使旧遍的回调过期，每遍都要续约。
     ctx.request_repaint();
-    let avg_dt = state.real_dts.iter().sum::<f32>() / state.real_dts.len().max(1) as f32;
+    let (fps, ms) = frame_metrics(&state.real_dts);
     let ticks = state.ticks_this_frame;
     let time = *world.resources.expect::<Time>();
     let mut scale = time.time_scale;
@@ -210,8 +226,7 @@ fn devtools_ui(world: &mut World, ctx: &egui::Context) {
         .default_pos([8.0, 8.0])
         .resizable(false)
         .show(ctx, |ui| {
-            let fps = if avg_dt > 0.0 { 1.0 / avg_dt } else { 0.0 };
-            ui.label(format!("FPS {fps:.1}   frame {:.2} ms", avg_dt * 1000.0));
+            ui.label(format!("FPS {fps:.1}   frame {ms:.2} ms"));
             ui.label(format!("tick {}   ticks/frame {ticks}", time.fixed_tick));
             ui.label(format!("entities {entities}   draw cmds {draw_cmds}"));
             if ui
@@ -308,6 +323,34 @@ mod tests {
         assert_eq!(debug_cmds(&mut app), 3);
         app.frame(FrameInput::default());
         assert_eq!(debug_cmds(&mut app), 3, "每帧清空后重新提交");
+    }
+
+    #[test]
+    fn frame_metrics_keep_normal_rounding_and_handle_extreme_samples() {
+        let dt = Time::FIXED_DT;
+        assert_eq!(
+            frame_metrics(&VecDeque::from([dt])),
+            (f64::from(1.0 / dt), f64::from(dt * 1000.0))
+        );
+        for value in [f32::MAX, f32::from_bits(1)] {
+            let (fps, ms) = frame_metrics(&VecDeque::from([value; 60]));
+            assert!(fps.is_finite() && fps > 0.0 && ms.is_finite() && ms > 0.0);
+        }
+    }
+
+    #[test]
+    fn frame_stats_skip_nonfinite_samples_without_losing_tick_counts() {
+        let mut app = app();
+        for real_dt in [Time::FIXED_DT, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            app.frame(FrameInput {
+                real_dt,
+                ..Default::default()
+            });
+        }
+        let state = app.world().resources.expect::<DevtoolsState>();
+        assert_eq!(state.real_dts.len(), 1);
+        assert!((state.real_dts[0] - Time::FIXED_DT).abs() < f32::EPSILON);
+        assert_eq!(state.ticks_this_frame, 0);
     }
 
     #[test]
