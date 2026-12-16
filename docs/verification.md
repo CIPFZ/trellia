@@ -23,6 +23,8 @@ python3 -B scripts/verify.py full --base "$BASE"
 
 交付时从最终提交建立独立检出，先确认 `git status --short` 为空。比较要求完整、不同的祖先和候选提交。分支落后时先更新候选。指定 `--head <分支完整 SHA>` 时，候选必须是以基线、分支头为有序双亲的试合并。`--base-ref main` 同时核对已获取的 `origin/main`。
 
+`check` 和 `pr` 在所有平台独立运行 `character_player` 的无默认功能和仅 `draw` 两套测试。核对构建产物、启用功能、枚举和执行身份，两套测试不重复计入工作区总数。挥手表用例在启用绘制时额外核对六张图的绑定、握拳与张手的绘制顺序和四边形。随后无窗口运行狐狸目录检查和 66 帧回放，核对 843,776 字节解码量、两条通知及待机终态。明细见报告的 `player-reader`、`player-draw` 和 `player-fox`。
+
 ## 如何判断结果
 
 每轮创建 `target/verify/<run-id>/`。以本次退出码及新目录中的 `summary.json` 为准。报告包含两端身份、候选树、环境、命令、耗时、用例差异及日志相对路径。`check` 有未提交改动时树 ID 仅标识 HEAD。日志可能含本机路径，仅供本地排查。完成验收后可按 run-id 清理旧报告，`target/verify-base` 为可重建的基线构建缓存。

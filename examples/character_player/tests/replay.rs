@@ -107,8 +107,45 @@ fn cues(lines: &[String]) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(feature = "draw")]
+fn check_minimal_drawing(pkg: Package) {
+    use character_player::draw::Drawing;
+    use trellia_animation::Player;
+    use trellia_gfx::DrawKind;
+    let mut player = Player::with_clip(pkg.character, 20).unwrap();
+    let mut drawing = Drawing::new(pkg.pictures, &pkg.attachments);
+    let (images, required) = drawing.resources();
+    assert_eq!((images.len(), required.len()), (6, 6));
+    assert!(required.iter().all(|&id| images.get(id).is_some()));
+    for (dt, hand) in [(0, 4), (1800, 3), (3600, 4)] {
+        player.advance_with_pose(dt, Affine2::IDENTITY).unwrap();
+        let pose = player.pose();
+        let (images, commands) = drawing.frame(pose);
+        assert_eq!(commands.len(), 4);
+        for ((cmd, part), attachment) in commands.iter().zip(pose.parts()).zip([1, 5, 2, hand]) {
+            assert_eq!(part.attachment, attachment);
+            let DrawKind::Affine { image, quad, .. } = &cmd.kind else {
+                panic!("缺少仿射命令")
+            };
+            let image = images.get(*image).unwrap();
+            let (w, h) = match attachment {
+                1 => (400, 472),
+                5 => (112, 44),
+                2 => (44, 108),
+                3 => (68, 68),
+                4 => (52, 56),
+                _ => unreachable!(),
+            };
+            assert_eq!((image.width, image.height), (w, h));
+            assert_eq!((quad.origin, quad.u, quad.v), (part.origin, part.u, part.v));
+        }
+    }
+}
+
 #[test]
 fn wave_table_from_the_published_directory() {
+    #[cfg(feature = "draw")]
+    check_minimal_drawing(fox());
     let lines = run(&fox(), vec![120], 7920, &[(0, Action::Click)]);
     let table = [
         (0, 0, 0., 0., 0., 5, 4, "播放"),
