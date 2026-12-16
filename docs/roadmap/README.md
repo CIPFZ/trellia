@@ -6,9 +6,9 @@ Trellia 专注于桌面 2D，面向实时游戏、角色动画与桌面交互、
 
 ## 第二阶段架构评审
 
-**可运行的入口。** [角色示例](../../crates/trellia-animation/README.md)展示关节、换图和单片段播放。[中文对话示例](../ui/README.md)覆盖选项、历史与键盘归属。[资源生命周期](../p2-memory.md)和[验证指南](../verification.md)提供测量与复跑入口。
+**可运行的入口。** [角色示例](../../crates/trellia-animation/README.md)展示关节和单片段播放。[独立播放器](../../examples/character_player/README.md)可载入角色目录、回放并试演点击回应。[中文对话示例](../ui/README.md)覆盖选项、历史与键盘归属。查找旧接口的替代方式和回归用例，请从[规格对照表](../engine-stage-1-migration.md#从原规格查现行接口)开始。
 
-**设计中的能力。** [G3 交互播放器](../animation/g3.md)和 [H1～H2 动画编辑器](../animation/h1.md)共用同一组[验收样例](../animation/h-acceptance.md)。叙事运行时与桌面窗口各自独立验证。
+**工具与验收。** [工作台](../../tools/animator/README.md)列出当前操作。[H1 只读预览](../animation/h1.md)和 [H2 创作](../animation/h2.md)按[同一组样例](../animation/h-acceptance.md)与播放器对照。测量方法见[资源生命周期](../p2-memory.md)和[验证指南](../verification.md)。
 
 | 评审 | 需要查阅的决策 |
 |---|---|
@@ -30,7 +30,7 @@ Trellia 专注于桌面 2D，面向实时游戏、角色动画与桌面交互、
 
 | 现有入口 | 已有职责 | 使用时要注意 |
 |---|---|---|
-| [animation](../../crates/trellia-animation/README.md) | 角色内部层级、附件、单片段求值与标记 | 只依赖 glam。宿主负责图片、输入与实际绘制 |
+| [animation](../../crates/trellia-animation/README.md) | 角色层级、附件、片段求值、双层交互与标记 | 只依赖 glam。宿主负责图片、输入与实际绘制 |
 | [core](../../crates/trellia-core/Cargo.toml) | 应用调度、ECS、输入、时间、事件、随机数和基础补间 | 可独立用于规则模拟，不依赖窗口、音频设备、图像解码或其他 Trellia 模块 |
 | [assets](../../crates/trellia-assets/Cargo.toml)、[gfx](../../crates/trellia-gfx/Cargo.toml)、[audio](../../crates/trellia-audio/Cargo.toml) | 资源与句柄、绘制命令与逐帧动画、音频请求 | gfx 和 audio 可使用 assets。解码库随 assets 引入，实际播放由后端执行 |
 | [scene](../../crates/trellia-scene/Cargo.toml)、[devtools](../../crates/trellia-devtools/Cargo.toml) | 场景生命周期、UI 回调、调试面板 | 两者均使用 egui，规则层不应为访问 UI 而依赖它们 |
@@ -68,7 +68,7 @@ flowchart TD
 | 应用 | 战斗规则、角色行为、故事内容、存档位置和兼容策略 | 复制通用加载器，或让设备回调直接决定规则结果 |
 | 独立工具 | 素材导入、编辑、诊断、预览、导出 | 要求播放器读取整个工程或重新实现一套播放语义 |
 
-G2 建议将角色姿态计算放入独立包，由宿主向 gfx 提交图片。剧情条件求值与 UI 也分开。这样可分别验证“给定时间得到什么姿态”和“给定选择抵达哪个节点”，无需启动窗口。
+角色姿态已可独立求值，由宿主向 gfx 提交图片。叙事设计也将剧情条件与 UI 分开，便于在无窗口环境验证选择与节点跳转。
 
 ## 研究顺序
 

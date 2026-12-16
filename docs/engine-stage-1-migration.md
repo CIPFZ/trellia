@@ -8,21 +8,32 @@
 
 门面默认开启 `egui`、`devtools`，可各自关闭。关闭窗口功能后 scene、headless 仍使用 egui 类型。独立规则层直接依赖 `trellia-core`。`trellia::prelude` 新导出 `GameInputEvent`、`SimulationControl`、`PauseReasons`、`FrameBoundary`、`TickRecord`。只读图集从 `trellia::gfx` 导入，图片校验从 `trellia::assets` 导入，窗口能力和刷新策略从启用 egui 的 `trellia::egui_backend` 导入。`run_egui`、`RunConfig`、`run_headless` 保留。
 
-| 已实施 | 补充或替代的原约定 | 回归定位 |
-|---|---|---|
-| [ADR-012](decisions/ADR-012-ordered-input.md) 输入 | SPEC §4.9、6.1、11.2～3，坐标时点随后按 014 | headless/tests/b1_input.rs |
-| [ADR-014](decisions/ADR-014-simulation-control-and-frame-order.md) 暂停和执行边界 | §3.4、4.6、4.11、6.6、8、9、11 | headless/tests/b3_pause.rs、devtools/tests/b3_schedule.rs |
-| [ADR-016](decisions/ADR-016-tick-event-lifetime.md) 固定步事件 | §4.5 双缓冲保留，替代 §6.5～6 动画默认通道 | core/tests/{c1_events,tick_events}.rs、headless/tests/c1_lane.rs |
-| [ADR-017](decisions/ADR-017-lane-facts-and-audio-delivery.md) 事实和音频 | §7、ADR-006 清理与消费时点，扩充 014，沿用 ADR-011 音乐 | audio/tests/delivery.rs、headless/tests/c3_audio.rs |
-| [ADR-019](decisions/ADR-019-clip-atlas-binding-and-registration.md) 绑定 | §5～6 文件命中、登记和片段内存字段，§10 RON 不变 | gfx/tests/d1_assets.rs 及子模块 |
-| [ADR-021](decisions/ADR-021-texture-preflight-and-fallback.md) 预检 | §5.2、11.2 及 ADR-005 窗口错误路径 | assets/tests/d4_image.rs、egui/tests/d3_textures.rs、egui/src/d4_tests.rs |
-| [ADR-023](decisions/ADR-023-readonly-layout-and-timing.md) 只读定义 | §5、6、10 新增可选读取路径，严格加载仍有效 | gfx/tests/d6_readonly.rs、d6_boundaries.rs、egui/src/d6_tests.rs |
-| [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 等待 | §11.2 的无条件重绘改为默认持续、显式选择等待 | core/tests/e2_clock.rs、egui/src/e2_tests.rs、devtools/tests/e2_panel.rs 和 E1/E2 独立对照 |
-| [ADR-028](decisions/ADR-028-audio-output-device.md) 音频设备 | §11.2、ADR-006 §7 的失败即静默，补充系统默认输出、诊断与有限重建 | egui/src/audio.rs 及子模块、egui/src/audio_tests.rs |
-| [ADR-031](decisions/ADR-031-dialogue-reader.md) 时钟中断查询 | 扩充 ADR-025：新增只读 `SimulationControl::clock_reset_applied()`，其余不变 | core/tests/e2_clock.rs、egui/src/e2_tests.rs |
-| [ADR-034](decisions/ADR-034-unicode-segmentation-and-font-preflight.md) 字体预检 | ADR-010 的 `font_path` 只检查可读，改为打开窗口前解析，失败返回 `FontIssue` | egui/src/fonts.rs、egui/src/lib.rs |
+## 从原规格查现行接口
 
-测试路径省略了 `crates/trellia-` 前缀。
+[SPEC](../SPEC.md) 保留 v1 设计。下表按原章节列出已落地的变更，替代范围以对应决策为准。新增的独立包和工具单列，避免把设计提案当作可调用接口。
+
+| 原章节 | 现行用法与决策 | 回归用例 |
+|---|---|---|
+| §4.9、6.1、11.2～3 输入 | [ADR-012](decisions/ADR-012-ordered-input.md) 保留事件位置与顺序，坐标转换时点见 ADR-014 | [混合输入与回放](../crates/trellia-headless/tests/b1_input.rs) |
+| §3.4、4.6、4.11、6.6、8、9、11 调度 | [ADR-014](decisions/ADR-014-simulation-control-and-frame-order.md) 用 `SimulationControl` 管理暂停来源和单步，用 `FrameBoundary` 固定提交顺序 | [暂停](../crates/trellia-headless/tests/b3_pause.rs) · [帧边界](../crates/trellia-devtools/tests/b3_schedule.rs) |
+| §4.5、6.5～6 事件 | [ADR-016](decisions/ADR-016-tick-event-lifetime.md) 保留双缓冲。动画事件改用固定步通道 | [生命周期](../crates/trellia-core/tests/tick_events.rs) · [跨帧回放](../crates/trellia-headless/tests/c1_lane.rs) |
+| §5.1、6.3 图片与绘制 | [ADR-032](decisions/ADR-032-draw-and-image-lifetime.md) 句柄限所属表使用。同表同尺寸换图用 `replace_images`，缓存同时核对句柄与版本 | [图片版本](../crates/trellia-assets/tests/p2_images.rs) · [缓存释放](../crates/trellia-egui/src/p2_tests.rs) |
+| §5.2、11.2 纹理 | [ADR-021](decisions/ADR-021-texture-preflight-and-fallback.md) 区分准备期预检失败与提交时降级 | [解码](../crates/trellia-assets/tests/d4_image.rs) · [提交](../crates/trellia-egui/tests/d3_textures.rs) · [预检](../crates/trellia-egui/src/d4_tests.rs) |
+| §5、6、10 图集与逐帧片段 | [ADR-019](decisions/ADR-019-clip-atlas-binding-and-registration.md) 校验绑定后登记，原 RON 保持兼容。[ADR-023](decisions/ADR-023-readonly-layout-and-timing.md) 增加只读定义 | [绑定](../crates/trellia-gfx/tests/d1_assets.rs) · [只读解析](../crates/trellia-gfx/tests/d6_readonly.rs) · [整组预载](../crates/trellia-egui/src/d6_tests/group.rs) |
+| §6.3 仿射绘制 | [ADR-029](decisions/ADR-029-affine-quads.md) 在普通精灵之外支持 `DrawKind::Affine`，相邻同纹理命令可合批 | [几何快照](../crates/trellia-headless/tests/affine.rs) · [窗口提交](../crates/trellia-egui/src/affine_tests.rs) |
+| §7、11.2 音频 | [ADR-017](decisions/ADR-017-lane-facts-and-audio-delivery.md) 规定请求交付时点。[ADR-028](decisions/ADR-028-audio-output-device.md) 规定默认输出、诊断与有限重建 | [交付](../crates/trellia-audio/tests/delivery.rs) · [对局隔离](../crates/trellia-headless/tests/c3_audio.rs) · [设备恢复](../crates/trellia-egui/src/audio/link.rs) |
+| §11.2 重绘与恢复 | [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 默认持续重绘，可选冻结等待。[ADR-031](decisions/ADR-031-dialogue-reader.md) 增加 `clock_reset_applied()` 查询中断恢复 | [时钟](../crates/trellia-core/tests/e2_clock.rs) · [重绘](../crates/trellia-egui/src/e2_tests.rs) · [面板](../crates/trellia-devtools/tests/e2_panel.rs) |
+| §11.2 字体 | [ADR-034](decisions/ADR-034-unicode-segmentation-and-font-preflight.md) 打开窗口前解析字体，失败返回 `FontIssue`。中文阅读器位于示例包 | [启动检查](../crates/trellia-egui/src/lib.rs) · [对话与排版](../examples/hello_window/src/dialogue/tests.rs) |
+| §3.2、12、14 验证 | [ADR-033](decisions/ADR-033-verification.md) 按用例身份和回放比较基线与候选，命令见[验证指南](verification.md) | [测试清单](../scripts/test_verify_cases.py) · [逐字节对照](../scripts/test_verify_g2.py) |
+
+### 角色动画与工具入口
+
+| 需要做什么 | 使用哪个入口 | 回归用例 |
+|---|---|---|
+| 采样角色、播放单片段 | [ADR-030](decisions/ADR-030-character-runtime.md) 的 `Character` 与 `Player`。姿态由 [trellia-animation](../crates/trellia-animation/README.md) 求值，图片和绘制由宿主负责 | [单片段](../crates/trellia-animation/tests/runtime.rs) · [旧接口](../crates/trellia-animation/tests/g2_compat.rs) |
+| 待机叠加单次回应 | [ADR-035](decisions/ADR-035-interactive-character-runtime.md) 的 `Performer::advance_with_pose` 一起提交时间、姿态与通知。静默回看用 `rehearse_with_pose` | [多片段](../crates/trellia-animation/tests/clips.rs) · [交互与失败重试](../crates/trellia-animation/tests/interactive.rs) |
+| 加载和交付角色目录 1.0 | [ADR-036](decisions/ADR-036-character-directory-and-player.md) 的 [character_player](../examples/character_player/README.md) 提供 `check`、`replay`、`play`。前两项可关闭默认功能独立运行 | [目录](../examples/character_player/tests/directory.rs) · [回放](../examples/character_player/tests/replay.rs) · [命令行](../examples/character_player/tests/cli.rs) |
+| 构建独立工作台 | [ADR-037](decisions/ADR-037-animator-host.md) 将 [Animator](../tools/animator/README.md) 纳入工作区，排除在默认成员之外。游戏与播放器均不依赖工具 | [包与功能边界](../scripts/test_verify_animator.py) |
 
 ## 输入和回放
 
@@ -65,7 +76,7 @@
 
 ## Rootguard
 
-游戏仓库 `75043f1` 的静态核对结果。表内路径相对于游戏。游戏未升级，先在隔离存档环境验证。
+以下核对仅适用于游戏仓库的 `75043f1` 快照。表内路径相对于游戏。复用这些用例前先核对目标版本并隔离存档。
 
 | 次序和成本 | 调用位置 | 迁移动作与验收 |
 |---|---|---|
