@@ -327,4 +327,96 @@ mod tests {
         assert!(character_player::inspect(&tmp, &Default::default()).is_err());
         std::fs::remove_dir_all(tmp).unwrap();
     }
+    #[test]
+    fn same_revision_and_aba_reject_late_success_and_failure() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = Context::default();
+        let mut app = Workbench::new(&ctx);
+        load(&mut app, &ctx).textures_delta.clear();
+        app.document
+            .as_mut()
+            .unwrap()
+            .preview
+            .sample(1, 1800, false)
+            .unwrap();
+        pass(&mut app, &ctx).textures_delta.clear();
+        let doc = app.document.as_ref().unwrap();
+        let hand = doc.pose().parts().last().unwrap();
+        let center = hand.origin + 0.5 * (hand.u + hand.v);
+        let pos = app.canvas.center()
+            + egui::Vec2::from(app.view.offset())
+            + egui::vec2(center.x, center.y) * app.view.zoom();
+        let raw = RawInput {
+            events: [true, false]
+                .map(|pressed| Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.show(ui)).textures_delta.clear();
+        let before = app.document.as_ref().unwrap().pose().clone();
+        assert_eq!(app.document.as_ref().unwrap().selected_slot(), Some(3));
+        app.error = Some("当前提示".into());
+        for aba in [false, true] {
+            for fail in [false, true] {
+                app.loader.enqueue(fox());
+                let old = app.loader.latest;
+                if aba {
+                    app.loader.enqueue(fox().join("B"));
+                }
+                app.loader.enqueue(fox());
+                let current = app.loader.latest;
+                assert_eq!((current.window, current.version), (old.window, old.version));
+                assert_ne!(current.request, old.request);
+                let result = if fail {
+                    Err("过期错误".into())
+                } else {
+                    let (mut pkg, index) =
+                        character_player::inspect(&fox(), &Default::default()).unwrap();
+                    pkg.pictures[2].image.rgba.fill(0);
+                    Ok((pkg, index))
+                };
+                // 同一修订以相同路径重开。让 A₁ 恰好在 A₂ 排队后到达。
+                let (tx, recv) = mpsc::sync_channel(1);
+                app.loader.worker = Some(Worker {
+                    ticket: old,
+                    path: fox(),
+                    recv,
+                    thread: None,
+                });
+                tx.send(result).unwrap();
+                let mut out = pass(&mut app, &ctx);
+                assert_eq!(
+                    app.loader.worker.as_ref().unwrap().ticket.request,
+                    current.request
+                );
+                assert_eq!(app.loader.latest.version, current.version);
+                assert!(app.retired.is_none() && !app.dialog);
+                assert_eq!(app.error.as_deref(), Some("当前提示"));
+                let doc = app.document.as_ref().unwrap();
+                assert_eq!(doc.selected_slot(), Some(3));
+                assert_eq!(doc.pose(), &before);
+                assert_eq!(doc.preview.position(), 1800);
+                assert!(doc.fault.is_none());
+                assert_eq!(doc.canvas.resident(), (6, 843776));
+                assert!(out.textures_delta.free.is_empty());
+                assert!(
+                    out.textures_delta
+                        .set
+                        .keys()
+                        .all(|id| *id == TextureId::default())
+                );
+                out.textures_delta.clear();
+                app.loader.join();
+                let (ticket, path, group) = app.loader.ready().unwrap();
+                assert_eq!(ticket.request, current.request);
+                assert_eq!(path, fox());
+                assert!(group.is_ok());
+            }
+        }
+    }
 }

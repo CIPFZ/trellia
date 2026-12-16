@@ -41,7 +41,20 @@ pub(super) struct Workbench {
     checker: egui::TextureHandle,
 }
 
+fn hidden(viewport: &egui::ViewportInfo) -> bool {
+    viewport.minimized == Some(true) || viewport.occluded == Some(true)
+}
+
 impl Workbench {
+    fn suspend(&mut self, ctx: &Context) {
+        if let Some(doc) = &mut self.document {
+            doc.suspend();
+        }
+        self.composing = false;
+        self.wheel_on_canvas = None;
+        ctx.stop_dragging();
+    }
+
     pub(super) fn new(ctx: &Context) -> Self {
         ctx.set_theme(egui::Theme::Dark);
         ctx.global_style_mut(|s| {
@@ -171,6 +184,15 @@ impl Workbench {
     // egui 的焦点处理先于控件。组字期间先把候选确认、取消键留给输入法。
     pub(super) fn filter_input(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
         self.device.observe(raw);
+        // eframe 隐藏时可能只调用 raw_input_hook 和 logic，并把原始输入累积到恢复帧。
+        // 在此处废弃未交付的用户操作，保留 viewport 的关闭请求等宿主事件。
+        if hidden(raw.viewport()) {
+            self.suspend(ctx);
+            raw.events.clear();
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
+            return;
+        }
         if !raw.focused {
             if let Some(d) = &mut self.document {
                 d.cancel();
@@ -270,9 +292,18 @@ impl Workbench {
 
     pub(super) fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // 隐藏时即使进入 UI 或重排也不运行定位、播放、布局或周期重绘。
+        if ctx.input(|i| hidden(i.viewport())) {
+            self.suspend(&ctx);
+            return;
+        }
         self.resources(ui);
         let block = self.input(&ctx);
-        if let Some(doc) = &mut self.document {
+        if ctx.current_pass_index() == 0
+            && let Some(doc) = &mut self.document
+        {
+            let active = !block && !self.dialog && !egui::Popup::is_any_open(&ctx);
+            doc.gestures(&ctx, self.view, active);
             doc.tick(&ctx);
         }
         self.layout(ui);

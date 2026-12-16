@@ -524,3 +524,5 @@ fn trial_three_layouts_and_cancelled_gestures() {
     assert_eq!(doc.preview.end(), at);
     assert!(!doc.preview.playing() && !doc.preview.reviewing());
 }
+
+mod host;

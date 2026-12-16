@@ -96,22 +96,13 @@ impl Document {
             });
         }
     }
+    pub(super) fn suspend(&mut self) {
+        self.timeline.last = None;
+        self.timeline.pending.clear();
+        self.cancel();
+    }
     pub(super) fn tick(&mut self, ctx: &Context) {
-        if ctx.current_pass_index() != 0 {
-            return;
-        }
-        let (now, hidden) = ctx.input(|i| {
-            (
-                i.time,
-                i.viewport().minimized == Some(true) || i.viewport().occluded == Some(true),
-            )
-        });
-        if hidden {
-            self.timeline.last = None;
-            self.timeline.pending.clear();
-            self.cancel();
-            return;
-        }
+        let now = ctx.input(|i| i.time);
         if self.timeline.requested.is_some() {
             match self.preview.pump() {
                 Ok(true) => self.timeline.requested = None,
@@ -124,20 +115,21 @@ impl Document {
         }
         if self.preview.playing() {
             let dt = self.timeline.delta(now);
-            if (dt > 0 || !self.timeline.pending.is_empty() || self.preview.status().is_none())
-                && let Err(e) = self.preview.advance(dt, &self.timeline.pending)
-            {
-                self.fault = Some(e.to_string());
-            }
-            if self.preview.playing() {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-            }
+            self.submit(dt);
         } else {
             self.timeline.last = None;
+        }
+    }
+    fn submit(&mut self, dt: u64) {
+        if (dt > 0 || !self.timeline.pending.is_empty() || self.preview.status().is_none())
+            && let Err(e) = self.preview.advance(dt, &self.timeline.pending)
+        {
+            self.fault = Some(e.to_string());
         }
         self.timeline.pending.clear();
     }
     pub(super) fn toggle(&mut self) {
+        self.cancel();
         self.timeline.last = None;
         if self.preview.playing() {
             self.preview.pause();
@@ -254,6 +246,7 @@ impl Document {
                 self.timeline = Timeline::default();
                 self.fault = self.preview.begin().err().map(|e| e.to_string());
                 self.clicked();
+                self.submit(0);
             }
             if self.preview.reviewing() {
                 if ui.button("返回现场").clicked() && first {
@@ -267,6 +260,7 @@ impl Document {
                 && first
             {
                 self.control(Control::Cancel);
+                self.submit(0);
             }
             ui.checkbox(&mut self.timeline.snap, "吸附");
             ui.checkbox(&mut self.timeline.slow, "¼ 速");

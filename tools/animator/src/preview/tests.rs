@@ -150,25 +150,42 @@ fn ten_poses_match_under_all_frame_partitions() {
 #[test]
 fn player_stages_pose_before_committing_events() {
     let mut player = trellia_animation::Player::with_clip(fox().character, 20).unwrap();
-    player.advance_with_pose(1680, Affine2::IDENTITY).unwrap();
-    let before = player.pose().clone();
+    // 1680 + 1/3，成功重试需要原余量才能恰好跨到 1800。
+    player.set_speed(1, 3).unwrap();
     assert!(
         player
-            .advance_with_pose(120, Affine2::from_scale(Vec2::splat(1e38)))
-            .is_err()
-    );
-    assert_eq!(player.position(), 1680);
-    assert_eq!(&before, player.pose());
-    assert_eq!(
-        player.advance_with_pose(120, Affine2::IDENTITY).unwrap()[0].event,
-        Event::Marker(1)
-    );
-    assert!(
-        player
-            .advance_with_pose(0, Affine2::IDENTITY)
+            .advance_with_pose(5041, Affine2::IDENTITY)
             .unwrap()
             .is_empty()
     );
+    let before = player.pose().clone();
+    let hand = before.parts().last().unwrap();
+    let point = hand.origin + 0.5 * (hand.u + hand.v);
+    let picked = before.hit(point).unwrap();
+    assert_eq!(picked.0, 3);
+    assert!(
+        player
+            .advance_with_pose(359, Affine2::from_scale(Vec2::splat(1e38)))
+            .is_err()
+    );
+    assert_eq!((player.position(), player.cycle()), (1680, 0));
+    assert_eq!(&before, player.pose());
+    assert_eq!(player.pose().hit(point), Some(picked));
+    let notices = player.advance_with_pose(359, Affine2::IDENTITY).unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        (notices[0].at, notices[0].step, notices[0].event),
+        (1800, 2, Event::Marker(1))
+    );
+    assert_eq!(player.position(), 1800);
+    assert_eq!(player.pose().parts().last().unwrap().attachment, 3);
+    assert!(
+        player
+            .advance_with_pose(3, Affine2::IDENTITY)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(player.position(), 1801);
 }
 #[test]
 fn sources_follow_the_selected_clock_and_return() {

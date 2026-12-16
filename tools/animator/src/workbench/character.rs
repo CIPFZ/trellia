@@ -74,8 +74,65 @@ impl Document {
     pub(super) fn name(&self) -> &str {
         &self.preview.index().character.name
     }
+    #[cfg(test)]
+    pub(super) fn selected_slot(&self) -> Option<u32> {
+        match self.selected {
+            Some(Selection::Slot(id)) => Some(id),
+            _ => None,
+        }
+    }
     pub(super) fn cancel(&mut self) {
         self.pressed = None;
+    }
+    // 只读取上一张已显示的画面，不能用本帧推进后的附件重新裁决点击。
+    pub(super) fn gestures(&mut self, ctx: &Context, view: View, active: bool) {
+        if !active
+            || !self
+                .picture
+                .as_ref()
+                .is_some_and(|p| p.view == view && p.mirror == self.preview.mirrored())
+        {
+            self.cancel();
+            return;
+        }
+        ctx.input(|input| {
+            for ev in &input.events {
+                let Some(last) = &self.picture else { break };
+                match *ev {
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        ..
+                    } => {
+                        if pressed {
+                            self.pressed = last.hit(pos).map(|hit| (hit, pos));
+                        } else if let Some((hit, at)) = self.pressed.take()
+                            && pos.distance(at) < 5.
+                            && last.hit(pos) == Some(hit)
+                        {
+                            self.selected = Some(Selection::Slot(hit.0));
+                            self.clicked();
+                        }
+                    }
+                    Event::PointerMoved(pos)
+                        if self.pressed.is_some_and(|(_, at)| {
+                            pos.distance(at) >= 5. || !last.clip.contains(pos)
+                        }) =>
+                    {
+                        self.cancel()
+                    }
+                    Event::PointerGone
+                    | Event::WindowFocused(false)
+                    | Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => self.cancel(),
+                    _ => {}
+                }
+            }
+        });
     }
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
         if ui.button("适配").clicked() {
@@ -335,54 +392,6 @@ impl Document {
         });
         if !interactive || !valid {
             self.cancel();
-        }
-        let mut click = false;
-        if interactive
-            && valid
-            && p.ctx().current_pass_index() == 0
-            && let Some(last) = &self.picture
-        {
-            p.ctx().input(|input| {
-                for ev in &input.events {
-                    match *ev {
-                        Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            ..
-                        } => {
-                            if pressed {
-                                self.pressed = last.hit(pos).map(|hit| (hit, pos));
-                            } else if let Some((hit, at)) = self.pressed.take()
-                                && pos.distance(at) < 5.
-                                && last.hit(pos) == Some(hit)
-                                && self
-                                    .preview
-                                    .pose()
-                                    .parts()
-                                    .iter()
-                                    .any(|v| (v.slot, v.attachment) == hit && v.opacity > 0.)
-                            {
-                                self.selected = Some(Selection::Slot(hit.0));
-                                click = true;
-                            }
-                        }
-                        Event::PointerMoved(pos)
-                            if self.pressed.is_some_and(|(_, at)| {
-                                pos.distance(at) >= 5. || !clip.contains(pos)
-                            }) =>
-                        {
-                            self.pressed = None
-                        }
-                        Event::PointerGone => self.pressed = None,
-                        _ => {}
-                    }
-                }
-            });
-        }
-        if click {
-            self.clicked();
-            p.ctx().request_repaint();
         }
         if self.joints {
             for j in &self.preview.index().joints {
