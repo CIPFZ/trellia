@@ -39,6 +39,8 @@ python3 -B scripts/verify.py full --base "$BASE"
 
 ## 专项接入
 
+音频、内存与 Animator 的对照负载、样本有效性和复测条件见 [T5 性能验收设计](performance-t5.md)。
+
 `full --base "$BASE" --probe 名称=脚本.py` 可重复指定。名称使用小写英文、数字、下划线和短横线，以字母开头。`animation`、`text`、`story`、`memory`、`audio`、`window` 分别用于动画、排版、剧情、内存、音频和窗口。脚本由专项提供，需自行检查实际设备、资源加载、样本范围和断言。
 
 验证器用当前 Python 在仓库根目录启动脚本，传入 `VERIFY_RUN`。脚本将诊断写到 stderr，在 stdout 仅返回一个 JSON 对象。成功要求退出码为零、`status` 为 `PASS`、`run` 与本轮一致，且 `evidence` 为非空对象。缺条件返回 `BLOCKED` 和 `reason`。例如用 `--resource text=字体路径` 绑定资源，脚本须读取 `VERIFY_RESOURCE` 指向的文件并返回其 `sha256`。未指定的实机项目不计入通过数。

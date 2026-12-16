@@ -1,6 +1,6 @@
 # N3～N4 · 性能、资源寿命与兼容性
 
-[模块归属](architecture.md) · [实施路线](delivery.md) · [能力矩阵](capabilities.md)
+[模块归属](architecture.md) · [实施路线](delivery.md) · [能力矩阵](capabilities.md) · [T5 性能验收设计](../performance-t5.md)
 
 ## N3 · 先确定测量范围
 
