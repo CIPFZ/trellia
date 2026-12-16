@@ -1,4 +1,6 @@
 """T5.2 Offline mixer and deterministic stream failures."""
+import json
+import shutil
 import sys
 import build
 import evidence as e
@@ -18,7 +20,7 @@ def verify(raw):
     return rows
 
 
-def offline(out, root=e.ROOT, negative=False):
+def offline(out, root=e.ROOT, negative=False, prepare_only=False):
     src = build.workspace(out, root)
     dest = src/'crates/trellia-egui/src'
     build.include_test(dest/'audio.rs', 'mixer.rs')
@@ -36,7 +38,16 @@ def offline(out, root=e.ROOT, negative=False):
     build.patch(dest/'audio.rs','sfx: Vec::new(),','sfx: Vec::new(), t5:Vec::with_capacity(40),')
     if negative:
         build.patch(dest/'audio.rs','MAX_SAME_CLIP: usize = 8','MAX_SAME_CLIP: usize = 9')
-    raw = build.cargo(src,'offline','test','-p','trellia-egui','--lib','t5_','--',
+    if prepare_only:
+        build.patch(dest/'audio.rs','fn t5_bursts() {',
+                    'fn t5_bursts() {t5_worker(t5_batch); }\n'+(e.HERE/'worker.rs').read_text()+'fn t5_batch() {')
+        raw=build.cargo(src,'compile-audio','test','-p','trellia-egui','--lib','--no-run',
+                        '--message-format=json',root=root)
+        bins=[r['executable'] for r in map(json.loads,raw.splitlines()) if r.get('executable')]
+        e.require(len(bins)==1,'audio binary')
+        shutil.copy(bins[0],out/'offline')
+        return
+    raw = build.cargo(src,'offline' ,'test','-p','trellia-egui','--lib','t5_','--',
                       '--nocapture','--test-threads=1', root=root)
     e.require('test result: ok. 5 passed;' in raw, 'offline tests incomplete')
     rows = verify(raw)

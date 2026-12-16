@@ -38,3 +38,12 @@ def binary(src, name, root=ROOT):
     dest = src.parent/(name+suffix)
     shutil.copy(root/'target/t5-cache/release'/(name+suffix),dest)
     return dest
+
+
+def packages(src, root=ROOT):
+    player=src/'examples/character_player'
+    shutil.copy(HERE/'packages.rs',player/'src/t5packages.rs')
+    with (player/'Cargo.toml').open('a') as f:
+        f.write('\n[[bin]]\nname="t5packages"\npath="src/t5packages.rs"\n')
+    cargo(src,'g3-build','build','-p','character_player','--no-default-features','--bin','t5packages',root=root)
+    return binary(src,'t5packages',root)

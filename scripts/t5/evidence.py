@@ -125,6 +125,7 @@ def regress(out, pattern, required):
 
 def probe(name, measure):
     out = directory(name)
+    os.environ.pop('T5_TIMED',None)
     report = dict(run=os.environ.get('VERIFY_RUN') or out.name, status='FAIL')
     meta = dict(id=out.name, start_ns=time.monotonic_ns(), pid=os.getpid(), scope='headless',
                 native='NOT_REQUESTED', device='NOT_REQUESTED', units='ns, bytes, counts',
@@ -133,7 +134,8 @@ def probe(name, measure):
         meta.update(candidate=identity(ROOT), base=identity(ROOT, os.getenv('VERIFY_BASE') or 'HEAD'),
                     dirty=bool(command('git','status','--porcelain')), rust=command('rustc','-Vv'),
                     cargo=command('cargo','-V'), platform=platform.platform(), features='default',
-                    input_sha256=digest(HERE.glob('*.py')), content_sha256=digest((ROOT/'assets/demo').rglob('*.png')))
+                    input_sha256=digest(p for p in HERE.iterdir() if p.is_file()),
+                    content_sha256=digest((ROOT/'assets/demo').rglob('*.*')))
         resource = os.getenv('VERIFY_RESOURCE')
         if resource:
             f = Path(resource)

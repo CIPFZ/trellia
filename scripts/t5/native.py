@@ -114,6 +114,8 @@ def sample(folder, program, mode, static, ratio):
         log = [x for x in events if x[0] < meta['end_ns']]
         names=[x[1] for x in log]
         meta['counts']={k:names.count(k) for k in ['open','opened','failed','request','submit','callback','audio_request','ui']}
+        meta['audio_format']=next((' '.join(x[2:]) for x in log if x[1]=='opened'),None)
+        meta['output_category']='default' if meta['audio_format'] else None
         meta['first_pass']=sum(r[1:3]==['ui','0'] for r in log)
         meta['relayout']=names.count('ui')-meta['first_pass']
         for key in ['callback','submit','injected_input','open','opened']:
@@ -164,7 +166,9 @@ def run(program, only):
     result=dict(build=info,environment=env,rounds={},status='BLOCKED')
     e.save(out/'summary.json',result)
     if not device.connected(env):
-        raise e.Blocked('no active display')
+        result['reason']='no active display'
+        e.save(out/'summary.json',result)
+        return 2
     e.require(info['source']==e.identity(e.ROOT) and not e.command('git','status','--porcelain'), 'checkout')
     e.require(info['binaries']==e.digest(program/n for n in ('trellia-egui','trellia-animator','character_player')),
               'binary mismatch')
