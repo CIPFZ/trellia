@@ -1,7 +1,8 @@
 //! 独立临时资产根。只分派公开加载入口，不替加载器预检、补登记或回滚。
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::{fs, io};
 
 use trellia_assets::{AssetError, AssetServer, Assets, Handle, Image};
 use trellia_core::World;
@@ -16,20 +17,41 @@ pub const FRAME: &str = r#"(name:"bite_0",x:0,y:0,w:8,h:8)"#;
 pub struct Root(PathBuf);
 
 impl Root {
-    pub fn new() -> Self {
-        // 多进程和并行测试只清理自己成功创建的目录。
-        let root = (0..)
-            .find_map(|i| {
-                let path =
-                    std::env::temp_dir().join(format!("trellia-d1-{}-{i}", std::process::id()));
-                match fs::create_dir(&path) {
-                    Ok(()) => Some(Self(path)),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(e) => panic!("{e}"),
+    pub(super) fn allocate(
+        parent: &Path,
+        next: &AtomicUsize,
+        mut create: impl FnMut(&Path) -> io::Result<()>,
+    ) -> Result<Self, String> {
+        const ATTEMPTS: usize = 128;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let i = next
+                .try_update(Relaxed, Relaxed, |n| n.checked_add(1))
+                .map_err(|_| "D1 临时目录序号耗尽")?;
+            let path = parent.join(format!("trellia-d1-{}-{i}", std::process::id()));
+            match create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < ATTEMPTS => {
+                    continue;
                 }
-            })
-            .unwrap();
-        fs::create_dir(root.path("demo")).unwrap();
+                Err(e) => {
+                    return Err(format!(
+                        "create_dir {} (尝试 {attempt}): {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    pub fn new() -> Self {
+        // 测试进程只共享候选序号，不发布目录内容。失败和 Drop 都不回收序号。
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = Self::allocate(&std::env::temp_dir(), &NEXT, |path| fs::create_dir(path))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let demo = root.path("demo");
+        fs::create_dir(&demo).unwrap_or_else(|e| panic!("create_dir {}: {e}", demo.display()));
         for file in [ATLAS, PNG, BITE] {
             root.copy(file, file);
         }
