@@ -73,6 +73,16 @@ const MAX_TICKS_PER_FRAME: u32 = 5;
 /// 累加器与 `fixed_dt` 比较的显式阈值（秒），见 ADR-003。
 const ACCUMULATOR_EPSILON: f32 = 1e-5;
 
+// 先校验原值，再钳制。只提交有限的结果，拒绝异常增量时原余量不变。
+fn checked_accumulation(remainder: f32, real_dt: f32, scale: f32) -> Option<f32> {
+    if !real_dt.is_finite() || !scale.is_finite() {
+        return None;
+    }
+    let scaled = real_dt.max(0.0) * scale.clamp(0.0, 4.0);
+    let next = remainder + scaled;
+    (scaled.is_finite() && next.is_finite()).then_some(next)
+}
+
 /// 应用：持有 World 与各阶段系统，由后端每帧驱动。对应 UC-10、UC-11、UC-13、UC-73、UC-74。
 pub struct App {
     world: World,
@@ -82,6 +92,7 @@ pub struct App {
     startup_errors: Vec<String>,
     started: bool,
     accumulator: f32,
+    warned_invalid_time: bool,
     output: FrameOutput,
 }
 
@@ -108,6 +119,7 @@ impl App {
             startup_errors: Vec::new(),
             started: false,
             accumulator: 0.0,
+            warned_invalid_time: false,
             output: FrameOutput::default(),
         }
     }
@@ -260,16 +272,32 @@ impl App {
         let time = self.world.resources.expect_mut::<Time>();
         time.ticks_this_frame = 0;
         time.dropped_simulation_dt = 0.0;
-        let dt = time.real_dt.max(0.0);
-        time.discarded_real_dt = dt;
+        time.fixed_dt = Time::FIXED_DT;
+        let next = checked_accumulation(self.accumulator, time.real_dt, time.time_scale);
+        if next.is_none() && !self.warned_invalid_time {
+            log::warn!(
+                "忽略异常模拟增量（每个 App 仅报告一次）: frame={}, real_dt={}, time_scale={}, remainder={}",
+                time.frame,
+                time.real_dt,
+                time.time_scale,
+                self.accumulator
+            );
+            self.warned_invalid_time = true;
+        }
+        time.discarded_real_dt = if time.real_dt.is_finite() {
+            time.real_dt.max(0.0)
+        } else {
+            0.0
+        };
         match advance {
             Advance::Freeze => return 0,
             Advance::Step => return 1,
             Advance::Accumulate => time.discarded_real_dt = 0.0,
         }
 
-        let fixed_dt = time.fixed_dt;
-        self.accumulator += dt * time.time_scale.clamp(0.0, 4.0);
+        let Some(next) = next else { return 0 };
+        self.accumulator = next;
+        let fixed_dt = Time::FIXED_DT;
         let mut n = 0;
         while n < MAX_TICKS_PER_FRAME && self.accumulator + ACCUMULATOR_EPSILON >= fixed_dt {
             self.accumulator = (self.accumulator - fixed_dt).max(0.0);
@@ -288,7 +316,8 @@ impl App {
         }
         let time = self.world.resources.expect_mut::<Time>();
         time.ticks_this_frame = ticks;
-        time.alpha = (self.accumulator / time.fixed_dt).clamp(0.0, 1.0 - f32::EPSILON);
+        time.fixed_dt = Time::FIXED_DT;
+        time.alpha = (self.accumulator / Time::FIXED_DT).clamp(0.0, 1.0 - f32::EPSILON);
     }
 
     fn run_tick(&mut self) {
@@ -321,6 +350,12 @@ mod tests {
 
     fn control(app: &mut App) -> &mut SimulationControl {
         app.world_mut().resources.expect_mut::<SimulationControl>()
+    }
+
+    #[test]
+    fn finite_sum_overflow_is_rejected() {
+        // 正常余量小于一步，单独用极值覆盖加法防线。
+        assert!(checked_accumulation(f32::MAX, f32::MAX, 1.0).is_none());
     }
 
     #[test]
