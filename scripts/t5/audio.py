@@ -24,7 +24,10 @@ def offline(out, root=e.ROOT, negative=False, prepare_only=False):
     src = build.workspace(out, root)
     dest = src/'crates/trellia-egui/src'
     build.include_test(dest/'audio.rs', 'mixer.rs')
-    build.include_test(dest/'audio/link.rs','recovery.rs')
+    link = dest/'audio/link.rs'
+    adapter = 'recovery_039.rs' if (dest/'audio/attempt.rs').is_file() else 'recovery_legacy.rs'
+    build.include_test(link, adapter)
+    build.include_test(link, 'recovery.rs')
     # Separate cleanup, validation, decoder construction and attach. No I/O here.
     build.patch(dest/'audio.rs','self.sfx.retain(', 'let cleanup=Instant::now(); self.sfx.retain(')
     build.patch(dest/'audio.rs','match req {','let clean=cleanup.elapsed().as_nanos(); let check=Instant::now(); match req {')
@@ -66,25 +69,58 @@ def recovery(rows):
               and calls[:2] == [[1,1,1,1], [10,1,1,1]] and calls[2] == [11,1,1,0]
               and calls[3][1] == calls[3][2] >= 1 and calls[3][3] in (0,1)
               and rows['late'] == [[1,1]], 'timeout or stale result isolation')
+    e.require(calls[3][1] != 1 or calls[3][3] == 0, 'revoked result regained eligibility')
     violations = []
     if any(n != int(trigger >= 1000) for _, _, trigger, n in startup):
         violations.append('startup_gap')
     if any(r[2] > 1 for r in calls):
         violations.append('unfinished_opens')
     return dict(status='FAIL' if violations else 'PASS', violations=violations,
-                source='mock senders, simulated clock', startup=startup, calls=calls,
+                source='mock calls with immediate entry, simulated clock', startup=startup, calls=calls,
                 stale_discarded=True, restored=True)
 
 
-def measure(out):
-    tests = e.regress(out, 'audio', ['restore_plays_only_the_latest_loop_from_the_start',
-                                      'startup_failure_backs_off_six_times_then_stops_waking',
-                                      'focus_regain_hints_backend_once'])
-    rows = offline(out)
+def completion(rows, overlap):
+    e.require(rows.get('budget') == [[1,3,7,15,31,61,121,7]], 'retry budget')
+    # The legacy mock has already dispatched again at 13 s. Its second call
+    # has a 23 s timeout and it has no independent completion notification.
+    waiting = [2,2,1,23] if overlap else [1,1,0,-1]
+    finish = [1,2,-1,-1,-1] if overlap else [1,1,0,1,1]
+    e.require(rows.get('waiting') == [[s,*waiting] for s in range(13,17)],
+              'deadline or eligibility while awaiting stale call')
+    e.require(rows.get('finish') == [[s,*finish,s,1] for s in (13,16)],
+              'late release, completion or restoration')
+
+
+def diagnose(rows):
     policy = recovery(rows)
+    completion(rows, 'unfinished_opens' in policy['violations'])
+    cases = [[hint,elapsed,at] for hint in range(3)
+             for elapsed,at in [(0,0),(0,999),(0,1000),(200,200),(200,1000),(1500,1500)]]
+    cases.extend([[3,200,1200], [3,1500,2500]])
+    hints = rows.get('hint', [])
+    e.require([r[:3] for r in hints] == cases and all(len(r)==4 for r in hints), 'hint matrix')
+    if any(n != int(at >= 1000) for _,_,at,n in hints):
+        if 'startup_gap' not in policy['violations']:
+            policy['violations'].append('startup_gap')
+        policy['status'] = 'FAIL'
+    policy.update(hints=hints, waiting=rows['waiting'], finish=rows['finish'], budget=rows['budget'])
+    return policy
+
+
+def measure(out):
+    required = ['restore_plays_only_the_latest_loop_from_the_start',
+                'startup_failure_backs_off_six_times_then_stops_waking',
+                'focus_regain_hints_backend_once']
+    if (e.ROOT/'crates/trellia-egui/src/audio/attempt.rs').is_file():
+        required.extend(['adr039_startup_gap', 'adr039_unfinished_opens',
+                         'final_timeout_waits_without_budget_and_reactivates_only_when_idle'])
+    tests = e.regress(out, 'audio', required)
+    rows = offline(out)
+    policy = diagnose(rows)
     e.save(out/'recovery.json', policy)
     if '--strict-recovery' in sys.argv:
-        e.require(policy['status']=='PASS', f"ADR-028 {policy['violations']}: see recovery.json")
+        e.require(policy['status']=='PASS', f"ADR-028/039 {policy['violations']}: see recovery.json")
     return dict(tests=tests, bursts=rows['burst'], expired=rows['expired'], mixer='48000 Hz stereo offline',
                 regular='PASS', strict_recovery=policy, strict_required='--strict-recovery' in sys.argv,
                 initial_gap_starts=rows['initial_gap_starts'][0][0],

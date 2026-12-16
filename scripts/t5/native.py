@@ -35,6 +35,10 @@ def prepare(out,root=e.ROOT):
     for path, fn in [(dest/'audio.rs','pub(super) fn silent()'),(dest/'audio/link.rs','pub fn disabled()')]:
         build.patch(path,'#[cfg(test)]\n    '+fn,fn)
     output=dest/'audio/output.rs'
+    # Reuse the real signature for both Arc (legacy) and Weak (ADR-039).
+    signature = next(line for line in output.read_text().splitlines()
+                     if line.startswith('pub(crate) fn open_default_output('))
+    inner = signature.replace('pub(crate) fn open_default_output(', 'fn t5_open(')
     build.patch(output,'let device = cpal::default_host()', '''crate::t5::note("open");
         let result=t5_open(waker);
         match &result {
@@ -43,7 +47,7 @@ def prepare(out,root=e.ROOT):
         }
         result
     }
-    fn t5_open(waker:&Arc<Waker>)->Result<Opened,OpenFailure>{
+    ''' + inner + '''
         let device = cpal::default_host()''')
     build.patch(dest/'audio.rs','self.playback.handle(req, clips, mixer);','''self.playback.handle(req, clips, mixer);
         crate::t5::note("audio_request");''')
