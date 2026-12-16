@@ -2,7 +2,7 @@
 
 [整体架构与研究顺序](../roadmap/README.md) · [三类应用能力矩阵](../roadmap/capabilities.md)
 
-**从引擎到编辑器。** [G1](../decisions/ADR-029-affine-quads.md) 提供仿射绘制，[G2](../../crates/trellia-animation/README.md)提供角色层级与单片段播放，[G3](g3.md)定义动作混合与独立播放器。[实施路线](../roadmap/delivery.md)列出各阶段的进入条件。
+**从引擎到编辑器。** [G1](../decisions/ADR-029-affine-quads.md) 提供仿射绘制，[G2](../../crates/trellia-animation/README.md)提供角色层级与单片段播放，[G3](g3.md)支持双层交互。可用[独立播放器](../../examples/character_player/README.md)复核[验收结果](../g3-acceptance.md)。[实施路线](../roadmap/delivery.md)列出各阶段的进入条件。
 
 从创作者视角阅读，可先看[产品与工作流程](animator.md)，再看[首版六步任务](editor.md)。
 
