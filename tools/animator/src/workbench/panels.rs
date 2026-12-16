@@ -51,7 +51,16 @@ impl Workbench {
                     {
                         self.prompt();
                     }
-                    ui.label(RichText::new("只读").color(MINT));
+                    if let Some(doc) = &mut self.document {
+                        ui.colored_label(MINT, doc.name());
+                        doc.toolbar(ui);
+                        if ui.button("关闭角色").clicked() {
+                            self.close_document();
+                            ui.ctx().request_repaint();
+                        }
+                    } else {
+                        ui.label(RichText::new("只读").color(MINT));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .selectable_label(self.right && (!self.left || width >= 920.), "检查器")
@@ -92,16 +101,50 @@ impl Workbench {
             .frame(bar)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.colored_label(AMBER, "目录浏览");
-                    ui.separator();
-                    ui.colored_label(
-                        MUTED,
-                        if self.root.is_some() {
-                            "仅显示文件信息"
-                        } else {
-                            "未选择目录"
-                        },
-                    );
+                    if let Some(doc) = &self.document {
+                        ui.colored_label(
+                            MINT,
+                            if doc.preview.reviewing() {
+                                "静默回看"
+                            } else if doc.preview.playing() {
+                                "播放中"
+                            } else {
+                                "已暂停"
+                            },
+                        );
+                        if !doc.preview.reviewing()
+                            && let Some(event) = doc.preview.last()
+                        {
+                            match event {
+                                trellia_animation::Event::Marker(id) => {
+                                    ui.colored_label(
+                                        AMBER,
+                                        doc.preview
+                                            .index()
+                                            .cues
+                                            .iter()
+                                            .find(|e| e.id == id)
+                                            .map_or("标记", |e| &e.name),
+                                    );
+                                }
+                                trellia_animation::Event::Complete => {
+                                    ui.colored_label(AMBER, "完成");
+                                }
+                            }
+                        }
+                        ui.label(doc.fault.as_deref().unwrap_or("点击部件查看属性"));
+                    } else {
+                        ui.colored_label(AMBER, "目录浏览");
+                        ui.separator();
+                        ui.colored_label(
+                            MUTED,
+                            if self.root.is_some() {
+                                "仅显示文件信息"
+                            } else {
+                                "未选择目录"
+                            },
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.colored_label(
                             MUTED,
@@ -115,6 +158,15 @@ impl Workbench {
                     });
                 });
             });
+        if let Some(doc) = &mut self.document {
+            let max = (ui.available_height() - 260.).clamp(110., 460.);
+            Panel::bottom("timeline")
+                .resizable(true)
+                .default_size(194_f32.min(max))
+                .size_range(100.0..=max)
+                .frame(Frame::NONE.fill(PANEL).inner_margin(8))
+                .show(ui, |ui| doc.timeline(ui));
+        }
         let side = Frame::NONE.fill(PANEL).inner_margin(14);
         let right = self.right && (!self.left || width >= 920.);
         if self.left {
@@ -145,6 +197,9 @@ impl Workbench {
     }
 
     fn directory(&mut self, ui: &mut Ui) {
+        if let Some(doc) = &mut self.document {
+            return doc.hierarchy(ui);
+        }
         ui.horizontal(|ui| {
             title(ui, "目录");
             ui.colored_label(MUTED, format!("{} 项", self.visible.len()));
@@ -225,7 +280,11 @@ impl Workbench {
                     if response.clicked() {
                         self.selected = Some(index);
                     }
-                    if entry.directory
+                    if (entry.directory
+                        || entry
+                            .path
+                            .file_name()
+                            .is_some_and(|v| v == character_player::MANIFEST))
                         && (response.double_clicked()
                             || (response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
                     {
@@ -239,6 +298,9 @@ impl Workbench {
     }
 
     fn inspect(&mut self, ui: &mut Ui) {
+        if let Some(doc) = &mut self.document {
+            return doc.inspect(ui);
+        }
         title(ui, "检查器");
         ui.separator();
         ui.add_space(4.);

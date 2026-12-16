@@ -91,6 +91,7 @@ pub struct Player {
     overrides: Vec<Option<usize>>,
     order: Option<Vec<usize>>,
     pose: Pose,
+    staged: Pose,
     /// 暂停不消耗余量或初次进入（F5）。
     pub paused: bool,
     /// 倒放只改变位置，不产生通知（F5）。
@@ -125,6 +126,7 @@ impl Player {
             notices: vec![],
             order: None,
             pose: Pose::default(),
+            staged: Pose::default(),
             paused: false,
             reverse: false,
         }
@@ -195,26 +197,53 @@ impl Player {
         self.order = order.map(|o| self.character.resolve_order(o)).transpose()?;
         Ok(())
     }
+    /// 为后续姿态保留完整层序（UC-21）。
+    pub fn inspect_slots(&mut self) {
+        self.pose.inspect_slots();
+        self.staged.inspect_slots();
+    }
+    /// 最后一次成功求值的画面（UC-21）。
+    #[must_use]
+    pub fn pose(&self) -> &Pose {
+        &self.pose
+    }
     /// 使用当前时刻和覆盖求姿态，复用实例缓冲，不交付通知（F4/F5）。
     /// # Errors
     /// 放置或合成非有限时拒绝输出。
     pub fn evaluate(&mut self, placement: Affine2) -> Result<&Pose, Error> {
+        self.evaluate_at(self.position, placement)?;
+        Ok(&self.pose)
+    }
+    fn evaluate_at(&mut self, position: u32, placement: Affine2) -> Result<(), Error> {
         self.character.sample_with(
             self.clip,
-            self.position,
+            position,
             placement,
-            &mut self.pose,
+            &mut self.staged,
             &mut self.local,
             (&self.overrides, self.order.as_deref()),
         )?;
-        Ok(&self.pose)
+        std::mem::swap(&mut self.pose, &mut self.staged);
+        Ok(())
     }
 
     /// 推进宿主提供的非负时长并返回本次有序通知（F5）。
     /// # Errors
     /// 整数溢出或超过 [MAX_NOTICES] 时整个增量未消费。
     pub fn advance(&mut self, dt: u64) -> Result<&[Notice], Error> {
+        self.commit(dt, None)
+    }
+    /// 时钟、姿态与有序通知一起提交，失败后允许原样重试（UC-22～24）。
+    /// # Errors
+    /// 超预算、时钟或世界变换溢出时保留原位置、余量与画面。
+    pub fn advance_with_pose(&mut self, dt: u64, placement: Affine2) -> Result<&[Notice], Error> {
+        self.commit(dt, Some(placement))
+    }
+    fn commit(&mut self, dt: u64, placement: Option<Affine2>) -> Result<&[Notice], Error> {
         if self.paused || dt == 0 || self.speed.0 == 0 {
+            if let Some(p) = placement {
+                self.evaluate_at(self.position, p)?;
+            }
             return Ok(&[]);
         }
         let c = &self.character.clips[self.clip];
@@ -268,6 +297,9 @@ impl Player {
                     event: Event::Complete,
                 });
             }
+        }
+        if let Some(p) = placement {
+            self.evaluate_at(pos, p)?;
         }
         self.initial = false;
         self.cycle = cycle;

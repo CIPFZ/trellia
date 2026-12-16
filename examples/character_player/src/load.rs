@@ -228,6 +228,26 @@ impl Package {
 /// # Errors
 /// 返回首个失败的阶段、相对路径与原因。
 pub fn open(entry: &Path, budget: &Budget) -> Result<Package, LoadError> {
+    read(entry, budget, None)
+}
+
+/// 加载后保留同一清单的对象、父链、轨道与原始键（UC-22、30～32）。
+/// # Errors
+/// 与 [open] 相同。校验失败不交付索引或部分包。
+pub fn inspect(entry: &Path, budget: &Budget) -> Result<(Package, Manifest), LoadError> {
+    let mut index = None;
+    let package = read(entry, budget, Some(&mut index))?;
+    match index {
+        Some(m) => Ok((package, m)),
+        None => fail(Stage::Manifest, None, "缺少对象索引"),
+    }
+}
+
+fn read(
+    entry: &Path,
+    budget: &Budget,
+    index: Option<&mut Option<Manifest>>,
+) -> Result<Package, LoadError> {
     let (root, name) = locate(entry)?;
     let bytes = read_limited(&root.join(&name), budget.manifest)
         .or_else(|e| e.report(Stage::Manifest, &name, "清单"))?;
@@ -270,6 +290,9 @@ pub fn open(entry: &Path, budget: &Budget) -> Result<Package, LoadError> {
         .collect();
     let joints = manifest.joints.iter().map(|j| j.id).collect();
     let slots = manifest.slots.iter().map(|s| s.id).collect();
+    if let Some(out) = index {
+        *out = Some(manifest.clone());
+    }
     let (model, attachments) = model(manifest, &plan, &name)?;
     let character =
         Character::build(model).or_else(|e| fail(Stage::Structure, Some(&name), e.to_string()))?;

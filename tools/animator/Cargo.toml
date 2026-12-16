@@ -12,9 +12,11 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:egui", "dep:trellia-egui"]
+desktop = ["dep:eframe", "dep:egui", "dep:trellia-egui", "character_player/draw"]
 
 [dependencies]
+trellia-animation.workspace = true
+character_player = { path = "../../examples/character_player", default-features = false }
 eframe = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 trellia-egui = { workspace = true, optional = true }

@@ -364,6 +364,7 @@ dependencies = [
  "trellia",
  "trellia-animation",
  "trellia-assets",
+ "trellia-gfx",
 ]
 
 [[package]]
@@ -2846,8 +2847,10 @@ dependencies = [
 name = "trellia-animator"
 version = "0.1.0"
 dependencies = [
+ "character_player",
  "eframe",
  "egui",
+ "trellia-animation",
  "trellia-egui",
 ]
 

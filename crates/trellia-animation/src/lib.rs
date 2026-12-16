@@ -17,7 +17,7 @@ pub use model::{Clip, Interaction, Model, Property, Response, Track};
 pub use performer::{
     Ack, Advance, Control, Cue, Frame, Layer, Op, Performer, Phase, Status, Verdict,
 };
-pub use pose::{Part, Pose};
+pub use pose::{Part, Pose, SlotState};
 
 /// 每秒整数时间单位数（F5）。
 pub const UNITS_PER_SECOND: u32 = 7200;

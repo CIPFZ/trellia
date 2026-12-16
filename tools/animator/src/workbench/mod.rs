@@ -1,6 +1,10 @@
 //! 只读目录、输入归属和单窗口布局。无游戏循环或设备初始化。
 mod canvas;
+mod character;
+use character::Document;
 mod panels;
+mod resources;
+mod timeline;
 use egui::{self, Color32, Context, Event, Id, ImeEvent, Key, Rect, RichText, Ui};
 use std::path::PathBuf;
 use trellia_animator::{Entry, View};
@@ -13,6 +17,11 @@ const MUTED: Color32 = Color32::from_rgb(157, 166, 180);
 const INK: Color32 = Color32::from_rgb(20, 47, 42);
 
 pub(super) struct Workbench {
+    pub(crate) document: Option<Document>,
+    device: trellia_egui::CanvasDevice,
+    retired: Option<Document>,
+    loader: resources::Loader,
+    context: Context,
     root: Option<PathBuf>,
     pub(super) entries: Vec<Entry>,
     pub(super) selected: Option<usize>,
@@ -32,7 +41,20 @@ pub(super) struct Workbench {
     checker: egui::TextureHandle,
 }
 
+fn hidden(viewport: &egui::ViewportInfo) -> bool {
+    viewport.minimized == Some(true) || viewport.occluded == Some(true)
+}
+
 impl Workbench {
+    fn suspend(&mut self, ctx: &Context) {
+        if let Some(doc) = &mut self.document {
+            doc.suspend();
+        }
+        self.composing = false;
+        self.wheel_on_canvas = None;
+        ctx.stop_dragging();
+    }
+
     pub(super) fn new(ctx: &Context) -> Self {
         ctx.set_theme(egui::Theme::Dark);
         ctx.global_style_mut(|s| {
@@ -61,6 +83,11 @@ impl Workbench {
             egui::TextureOptions::NEAREST_REPEAT,
         );
         Self {
+            document: None,
+            retired: None,
+            loader: Default::default(),
+            context: ctx.clone(),
+            device: Default::default(),
             root: None,
             entries: vec![],
             selected: None,
@@ -104,7 +131,9 @@ impl Workbench {
         self.selected = selected;
         self.visible = (0..entries.len()).collect();
         self.entries = entries;
-        self.view = View::default();
+        if self.document.is_none() {
+            self.view = View::default();
+        }
         self.search.clear();
         self.wheel_on_canvas = None;
         self.error = None;
@@ -114,7 +143,24 @@ impl Workbench {
     }
 
     pub(super) fn navigate(&mut self, path: PathBuf) {
-        if let Err(e) = self.open(path.clone()) {
+        let role = path
+            .file_name()
+            .is_some_and(|v| v == character_player::MANIFEST)
+            || path.join(character_player::MANIFEST).is_file();
+        let result = if role {
+            if self.document.is_some() {
+                Err("请先关闭当前角色再打开其他目录".to_string())
+            } else {
+                self.loader.enqueue(path.clone());
+                self.context.request_repaint();
+                self.dialog = false;
+                self.error = None;
+                Ok(())
+            }
+        } else {
+            self.open(path.clone()).map_err(|e| e.to_string())
+        };
+        if let Err(e) = result {
             self.path = path.to_string_lossy().into_owned();
             self.error = Some(format!("无法浏览该路径 · {e}"));
             self.dialog = true;
@@ -137,7 +183,20 @@ impl Workbench {
 
     // egui 的焦点处理先于控件。组字期间先把候选确认、取消键留给输入法。
     pub(super) fn filter_input(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        self.device.observe(raw);
+        // eframe 隐藏时可能只调用 raw_input_hook 和 logic，并把原始输入累积到恢复帧。
+        // 在此处废弃未交付的用户操作，保留 viewport 的关闭请求等宿主事件。
+        if hidden(raw.viewport()) {
+            self.suspend(ctx);
+            raw.events.clear();
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
+            return;
+        }
         if !raw.focused {
+            if let Some(d) = &mut self.document {
+                d.cancel();
+            }
             self.composing = false;
             self.wheel_on_canvas = None;
             return;
@@ -207,6 +266,14 @@ impl Workbench {
         {
             self.view.zoom_at([0.; 2], 1.25);
         } else if ctx.input(|i| i.modifiers.is_none()) {
+            if let Some(doc) = &mut self.document {
+                if pressed(Key::Space) {
+                    doc.toggle();
+                }
+                if pressed(Key::ArrowLeft) || pressed(Key::ArrowRight) {
+                    doc.step(pressed(Key::ArrowRight));
+                }
+            }
             if pressed(Key::G) {
                 self.grid = !self.grid;
             }
@@ -225,7 +292,20 @@ impl Workbench {
 
     pub(super) fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // 隐藏时即使进入 UI 或重排也不运行定位、播放、布局或周期重绘。
+        if ctx.input(|i| hidden(i.viewport())) {
+            self.suspend(&ctx);
+            return;
+        }
+        self.resources(ui);
         let block = self.input(&ctx);
+        if ctx.current_pass_index() == 0
+            && let Some(doc) = &mut self.document
+        {
+            let active = !block && !self.dialog && !egui::Popup::is_any_open(&ctx);
+            doc.gestures(&ctx, self.view, active);
+            doc.tick(&ctx);
+        }
         self.layout(ui);
         if self.dialog {
             let modal = egui::Modal::new(Id::new("path-dialog"))

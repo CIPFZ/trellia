@@ -1312,3 +1312,12 @@ fn take(reached: &Mask, reply: &Local, out: &mut Local) {
         out.order = reply.order;
     }
 }
+
+impl Performer {
+    /// 为后续提交保留隐藏插槽与完整层序（UC-21、24）。
+    pub fn inspect_slots(&mut self) {
+        self.pose.inspect_slots();
+        self.staged.inspect_slots();
+    }
+}
+mod source;

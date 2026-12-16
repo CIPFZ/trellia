@@ -1,5 +1,6 @@
-//! 工作台的只读目录和视图变换（UC-20、UC-30、UC-32、UC-40）。仅依赖标准库，不启动窗口、设备或模拟。
+//! 工作台的只读目录和视图变换（UC-20、UC-30、UC-32、UC-40）。复用纯动画库与无窗口播放器，不启动窗口、设备或模拟。
 #![forbid(unsafe_code)]
+pub mod preview;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]

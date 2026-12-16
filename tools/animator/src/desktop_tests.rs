@@ -326,3 +326,203 @@ fn double_click_resets_dragged_divider() {
     frame(&mut app, &ctx, 1., vec![]);
     assert_eq!(app.canvas.left_center(), edge);
 }
+
+#[test]
+fn fox_canvas_has_all_six_textures_at_each_density() {
+    for density in [1., 1.5, 2.] {
+        let ctx = Context::default();
+        let mut app = Workbench::new(&ctx);
+        app.navigate(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox"),
+        );
+        app.finish_loading(&ctx);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, density, vec![]);
+        }
+        let doc = app.document.as_ref().unwrap();
+        assert_eq!(doc.canvas.resident(), (6, 843776));
+        assert_eq!(doc.pose().parts().last().unwrap().attachment, 4);
+        assert!(doc.fault.is_none());
+    }
+}
+
+// Release 专项由 scripts/h1/measure.py 提供已校验的目录和新建的空输出目录。
+// 普通回归仍执行密集键聚合的独立单测。
+#[test]
+fn timeline_workload() {
+    let Some(out) = std::env::var_os("TRELLIA_TIMING") else {
+        let ctx = Context::default();
+        let mut app = Workbench::new(&ctx);
+        app.navigate(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox"),
+        );
+        app.finish_loading(&ctx);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, 1., vec![]);
+        }
+        let doc = app.document.as_ref().unwrap();
+        assert!(doc.ruler.width() > 800. && doc.ruler.top() > app.canvas.bottom());
+        return;
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/h1")
+        .canonicalize()
+        .unwrap();
+    let out = std::path::PathBuf::from(out).canonicalize().unwrap();
+    assert!(out.starts_with(dir));
+    let path = std::path::PathBuf::from(std::env::var_os("TRELLIA_TIMING_INPUT").unwrap());
+    for scale in [1., 1.5, 2.] {
+        let ctx = Context::default();
+        let mut app = Workbench::new(&ctx);
+        app.navigate(path.clone());
+        app.finish_loading(&ctx);
+        frame(&mut app, &ctx, scale, vec![]);
+        assert_eq!(
+            app.document.as_ref().unwrap().preview.index().clips[0]
+                .tracks
+                .len(),
+            100
+        );
+        let mut now = 0_u64;
+        for mode in ["drag", "random", "play"] {
+            for run in 1..=3 {
+                let mut samples = Vec::with_capacity(1800);
+                let mut seed = 42_u32;
+                let mut changes = 0;
+                let mut prev = 0;
+                for k in 0..1920 {
+                    let start = std::time::Instant::now();
+                    let doc = app.document.as_mut().unwrap();
+                    let mut events = vec![];
+                    if mode == "play" {
+                        doc.preview.play();
+                    } else if mode == "random" {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        doc.preview.sample(0, seed % 7201, false).unwrap();
+                    } else {
+                        let dx = (k % 120_i32 - 60).unsigned_abs() as f32;
+                        let p = doc.ruler.left_center() + egui::vec2(16. + dx * 12., 0.);
+                        events.push(Event::PointerMoved(p));
+                        if k == 0 || k == 1919 {
+                            events.push(pointer(p, k == 0));
+                        }
+                    }
+                    let mut input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            Vec2::new(1280., 800.),
+                        )),
+                        events,
+                        time: Some(now as f64 / 60.),
+                        ..Default::default()
+                    };
+                    now += 1;
+                    input
+                        .viewports
+                        .get_mut(&ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    app.filter_input(&ctx, &mut input);
+                    let mut output = ctx.run_ui(input, |ui| app.show(ui));
+                    std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+                    output.textures_delta.clear();
+                    if k >= 120 {
+                        samples.push(start.elapsed().as_nanos());
+                        let position = app.document.as_ref().unwrap().preview.position();
+                        if position != prev {
+                            changes += 1;
+                        }
+                        prev = position;
+                    }
+                }
+                assert!(changes > 1200, "{mode} {scale} {run}: {changes}");
+                use std::io::Write;
+                let mut f = std::io::BufWriter::new(
+                    std::fs::File::create_new(out.join(format!("{scale}-{mode}-{run}.csv")))
+                        .unwrap(),
+                );
+                for t in samples {
+                    writeln!(f, "{t}").unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn trial_three_layouts_and_cancelled_gestures() {
+    let ctx = Context::default();
+    ctx.options_mut(|o| o.max_passes = 3.try_into().unwrap());
+    let mut app = Workbench::new(&ctx);
+    app.navigate(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/demo/fox"));
+    app.finish_loading(&ctx);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, 1., vec![]);
+    }
+    app.document.as_mut().unwrap().preview.begin().unwrap();
+    for _ in 0..3 {
+        frame(&mut app, &ctx, 1., vec![]);
+    }
+    let pos = app.canvas.center();
+    let away = app.canvas.left_center() - egui::vec2(40., 0.);
+    frame(
+        &mut app,
+        &ctx,
+        1.,
+        vec![
+            Event::PointerMoved(pos),
+            pointer(pos, true),
+            Event::PointerMoved(away),
+            Event::PointerMoved(pos),
+            pointer(pos, false),
+        ],
+    );
+    frame(&mut app, &ctx, 1., vec![]);
+    assert!(app.document.as_ref().unwrap().preview.receipts().is_empty());
+    let raw = RawInput {
+        events: vec![
+            Event::PointerMoved(pos),
+            pointer(pos, true),
+            pointer(pos, false),
+        ],
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(1280., 800.),
+        )),
+        ..Default::default()
+    };
+    let mut passes = 0;
+    ctx.run_ui(raw, |ui| {
+        passes += 1;
+        app.show(ui);
+        if passes < 3 {
+            ui.ctx().request_discard("重排");
+        }
+    })
+    .textures_delta
+    .clear();
+    assert_eq!(passes, 3);
+    frame(&mut app, &ctx, 1., vec![]);
+    let doc = app.document.as_mut().unwrap();
+    assert_eq!(doc.preview.receipts().len(), 1);
+    doc.preview.pause();
+    let at = doc.preview.end();
+    frame(
+        &mut app,
+        &ctx,
+        1.,
+        vec![
+            Event::Ime(ImeEvent::Preedit {
+                text: "shou".into(),
+                active_range_chars: None,
+            }),
+            key(Key::Space),
+            key(Key::ArrowRight),
+        ],
+    );
+    let doc = app.document.as_ref().unwrap();
+    assert_eq!(doc.preview.end(), at);
+    assert!(!doc.preview.playing() && !doc.preview.reviewing());
+}
+
+mod host;

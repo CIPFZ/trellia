@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 
 mod audio;
+mod canvas;
+pub use canvas::{Canvas, CanvasDevice, CanvasError};
 mod fonts;
 mod paint;
 mod repaint;

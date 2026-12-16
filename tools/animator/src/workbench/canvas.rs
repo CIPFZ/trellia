@@ -89,6 +89,9 @@ impl Workbench {
                 });
             }
         }
+        if let Some(doc) = &mut self.document {
+            doc.adapt(&mut self.view, rect);
+        }
         let p = ui.painter_at(rect);
         let origin = center + Vec2::from(self.view.offset());
         if self.grid {
@@ -99,6 +102,12 @@ impl Workbench {
                 rect.size() / period,
             );
             p.image(self.checker.id(), rect, uv, Color32::WHITE);
+        }
+        if let Some(doc) = &mut self.document {
+            let active =
+                !self.dialog && ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx());
+            doc.render(&p, &self.device, self.view, rect, active);
+            return;
         }
         if self.view == View::default() && self.root.is_none() {
             layers(&p, center - vec2(0., 68.), 34.);
