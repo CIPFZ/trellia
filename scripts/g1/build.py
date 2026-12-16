@@ -16,8 +16,11 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     copy = Path(tmp)
     for name in ["Cargo.toml", "Cargo.lock"]:
         shutil.copyfile(root / name, copy / name)
+    # Animator 加入工作区后 Cargo 要求副本含全部成员。保留早期无 tools 的 G1 对照。
     for name in ["crates", "examples"]:
         shutil.copytree(root / name, copy / name, copy_function=shutil.copy)
+    if (root / "tools/animator").is_dir():
+        shutil.copytree(root / "tools/animator", copy / "tools/animator", copy_function=shutil.copy)
     draw = copy / "crates/trellia-gfx/src/draw.rs"
     affine = "pub fn affine(" in draw.read_text()
     with draw.open("a") as f:
