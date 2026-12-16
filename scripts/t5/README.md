@@ -17,9 +17,13 @@ python3 -B scripts/verify.py full --base "$BASE" --probe audio=scripts/t5/audio.
 
 audio.py 在副本里用真实 Playback、离线混音器及可控时钟。events.json 中 burst 列为入队、异号标志、接受、拒绝、播完空播放器、维护后留存、入队 ns、交付 ns、拉取 2 秒样本 ns、下一次调音量 ns。phase 逐条记录清理、检查、建解码器、接入 ns。fade 为 tick、活动、淡出、空轨，expired 为播完、维护后、请求后空轨。混音器为双声道 48 kHz，计时含探针成本。上限负例可用 `PYTHONPATH=scripts/t5 python3 -B -c "import audio as a; a.offline(a.e.directory('bad-cap'),negative=True)"`，应在第九路失败。
 
-单独运行 `python3 -B scripts/t5/audio.py --strict-recovery` 检验两项 ADR-028 边界。启动失败的同刻请求重试，initial_gap_starts 应为 0。1 秒开始、11 秒超时、13 秒再次启动，旧打开仍未返回。recovery 列为秒、累计启动、未返回、有效接收端。默认验证迟到结果隔离，严格复现另判启动间隔和未返回调用上限。模拟发送端留存只能证明调度允许重叠。
+常规结果只验收离线混音和已有回归项。查看 evidence.strict_recovery 或同目录 recovery.json 单独判断 ADR-028。用 `python3 -B scripts/t5/audio.py --strict-recovery` 把任一违例转为非零退出。events.json 的 startup 依次为恢复提示标志、启动返回毫秒、触发毫秒、追加尝试数，时间相对同步启动开始。现有 Link 仅接收返回时间，探针在模拟时钟上分别记录起止，检查失败退避仍从返回起算。启动后不足 1 秒不应重试，到 1 秒及慢启动返回时允许重试。
+
+recovery 列为秒、累计启动、未返回发送端、有效接收端。第 1 秒发起，第 11 秒超时，第 13 秒再检查。迟到结果必须丢弃，旧调用完成后允许按调度恢复。late 记录旧流释放数和新流是否有效。替身中发送端重叠只能证明调度允许并发，真实驱动行为待测。
 
 在干净 Mac 检出运行 `python3 -B scripts/t5/native.py build`，再用打印的目录执行 `python3 -B scripts/t5/native.py 目录`。约 11 分钟，保持前台不操作，首声和 C 有低增益演示声音。附加 `--only idle-0-B start-0-A` 可补指定轮。每组独立进程，A/B 五轮交替，另跑首帧音效、play、Animator 及三轮 ABC。首轮单列。采样外部读取进程，状态取最近窗口事件，就绪需要明确焦点、未最小化和 Glow 绘制回调。事件时间为父进程收到标记的时刻，输入为合成指针，提交点位于绘制中，均不证明实际显示或人耳听感。断连、无设备启动与真实路由另需相应硬件。
+
+完整 22 轮才输出按轮号排列的 B−A、C−B 及其中位数。--only 仅报告所选轮次，scope 为 partial。PID 仅在单轮内校验。启动及静态组对照 geometry（像素密度、逻辑宽高）、纹理上限、焦点和最小化状态。A 不开流，B、C 还比较默认输出的 CoreAudio 传输类别和实际流格式。类别在进程前后读取，无法排除期间短暂切换。保留每轮 sample.json 和 summary.json 中的差异。缺设备为 BLOCKED（退出 2），条件变化和断言错误分别标记 conditions、assertion（FAIL，退出 1）。
 
 ## 内存与两端对照
 

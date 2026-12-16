@@ -29,13 +29,38 @@ fn t5_budget() {
     }
 }
 
-// Record policy gaps separately from a green regression run.
+// The current Link constructor receives only the return instant. The fake
+// clock records elapsed startup separately, with no injected last_start.
 #[test]
 fn t5_diagnose() {
-    let mut r = Rig::new(false);
-    r.link.request_retry();
-    r.link.maintain(r.at(0), false);
-    println!("T5 initial_gap_starts {}", r.launches());
+    for (resume, elapsed, trigger) in [
+        (false, 0, 0),
+        (true, 0, 0),
+        (false, 0, 999),
+        (false, 0, 1000),
+        (false, 1500, 1500),
+    ] {
+        let mut r = Rig::new(false);
+        let started = r.t0;
+        let returned = started + Duration::from_millis(elapsed);
+        let launch = r.link.launch.take().unwrap();
+        r.link = Link::new(Err(OpenFailure::plain("startup")), launch, returned);
+        assert_eq!(r.link.next_try, Some(returned + Duration::from_secs(1)));
+        let at = started + Duration::from_millis(trigger);
+        if !resume {
+            r.link.request_retry();
+        }
+        r.link.maintain(at, resume);
+        println!(
+            "T5 startup {} {elapsed} {trigger} {}",
+            usize::from(resume),
+            r.launches()
+        );
+        if !resume && trigger == 0 {
+            println!("T5 initial_gap_starts {}", r.launches());
+        }
+    }
+
     let mut r = Rig::new(false);
     for s in [1, 10, 11, 13] {
         r.link.maintain(r.at(s), false);
@@ -47,13 +72,31 @@ fn t5_diagnose() {
             usize::from(r.link.pending.is_some())
         );
     }
-    assert!(
-        r.senders
-            .borrow_mut()
-            .remove(0)
-            .send(Ok(fake(&r.drops)))
-            .is_err()
-    );
+
+    // The old result may be rejected on send or discarded during maintenance.
+    // An implementation that waits for actual completion can now launch again.
+    let old = r.senders.borrow_mut().remove(0);
+    drop(old.send(Ok(fake(&r.drops))));
+    let mut now = r.at(13);
+    loop {
+        let (change, due) = r.link.maintain(now, false);
+        assert_eq!(change, Change::None);
+        assert!(r.link.live().is_none());
+        if !r.senders.borrow().is_empty() {
+            break;
+        }
+        let next = due.expect("missing retry after stale completion");
+        assert!(now < next && next <= r.at(43));
+        now = next;
+    }
+    assert_eq!(r.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(r.senders.borrow().len(), 1);
     r.complete(true).unwrap();
-    assert_eq!(r.link.maintain(r.at(13), false).0, Change::Restored);
+    assert_eq!(r.link.maintain(now, false).0, Change::Restored);
+    assert!(r.link.live().is_some());
+    println!(
+        "T5 late {} {}",
+        r.drops.load(Ordering::SeqCst),
+        usize::from(r.link.live().is_some())
+    );
 }

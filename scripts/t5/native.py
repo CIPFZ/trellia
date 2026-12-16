@@ -1,6 +1,7 @@
 """Explicit Mac foreground measurements, never invoked by full."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,7 @@ import sys
 import time
 
 import build
+import conditions as c
 import evidence as e
 sys.path.insert(0,str(e.HERE.parent/'e5'))
 import device
@@ -71,6 +73,7 @@ def sample(folder, program, mode, static, ratio):
     events, rows, states = [], [], []
     ready = threading.Event()
     now = time.monotonic_ns
+    output = c.transport() if mode not in ('A','animator') else None
     start = now()
     p = sp.Popen([program/command[0],*command[1:]],stdin=sp.PIPE,stderr=sp.PIPE,stdout=sp.DEVNULL,
                  env=dict(os.environ,T5_MODE=mode,RUST_LOG='error'))
@@ -94,7 +97,13 @@ def sample(folder, program, mode, static, ratio):
     reader = threading.Thread(target=watch)
     reader.start()
     try:
-        e.require(ready.wait(15) and p.poll() is None,'missing ready')
+        if not ready.wait(15):
+            if any(row[1]=='ui' for row in events):
+                meta['window'] = current()
+                if not current()['focused'] or current()['minimized'] is not False:
+                    raise c.Changed('missing ready: focused/minimized state')
+            raise ValueError('missing ready')
+        e.require(p.poll() is None,'unexpected exit before sampling')
         meta['ready_ns']=now()
         if static:
             time.sleep(10)
@@ -104,18 +113,23 @@ def sample(folder, program, mode, static, ratio):
                 e.require(p.poll() is None,'unexpected exit')
                 rows.append(device.snap(p.pid))
                 states.append(current())
+            if any(s['focused'] is not True or s['minimized'] is not False for s in states):
+                raise c.Changed('focused/minimized state changed')
             meta['metrics']=e.static(rows,ratio,dict(meta,focused=True,minimized=False),states)
-            e.require(all(s==states[0] for s in states),'window change')
+            if any(s != states[0] for s in states):
+                raise c.Changed('geometry/side changed within round')
             for row in events:
                 if rows[0][0]<=row[0]<rows[-1][0] and row[1]=='ui':
-                    e.require(row[3:5]==['true','Some(false)'] and row[9]=='false','interference')
+                    if (row[3:5]!=['true','Some(false)'] or row[9]!='false'
+                            or row[6:9]!=states[0]['geometry'] or int(row[5])!=states[0]['side']):
+                        raise c.Changed('window/input interference')
         meta['window']=current()
         meta['end_ns']=now()
         log = [x for x in events if x[0] < meta['end_ns']]
         names=[x[1] for x in log]
         meta['counts']={k:names.count(k) for k in ['open','opened','failed','request','submit','callback','audio_request','ui']}
         meta['audio_format']=next((' '.join(x[2:]) for x in log if x[1]=='opened'),None)
-        meta['output_category']='default' if meta['audio_format'] else None
+        meta['output_category']=output
         meta['first_pass']=sum(r[1:3]==['ui','0'] for r in log)
         meta['relayout']=names.count('ui')-meta['first_pass']
         for key in ['callback','submit','injected_input','open','opened']:
@@ -144,6 +158,8 @@ def sample(folder, program, mode, static, ratio):
         meta.update(exit=p.returncode,exit_ns=now())
         e.save(folder/'sample.json',meta)
     e.require(p.returncode==0,'child exit')
+    if output and c.transport() != output:
+        raise c.Changed('output_category changed within round')
     return meta
 
 
@@ -158,47 +174,74 @@ def schedule():
             yield f'idle-{r}-{key}',key,True
 
 
+PLAN = tuple(schedule())
+
+
 def run(program, only):
-    out=e.directory('native')
-    print(out,flush=True)
-    env=device.device()
-    info=json.loads((program/'build.json').read_text())
-    result=dict(build=info,environment=env,rounds={},status='BLOCKED')
-    e.save(out/'summary.json',result)
-    if not device.connected(env):
-        result['reason']='no active display'
-        e.save(out/'summary.json',result)
-        return 2
-    e.require(info['source']==e.identity(e.ROOT) and not e.command('git','status','--porcelain'), 'checkout')
-    e.require(info['binaries']==e.digest(program/n for n in ('trellia-egui','trellia-animator','character_player')),
-              'binary mismatch')
-    for tag,mode,idle in schedule():
-        if only and tag not in only:
-            continue
-        print(tag,flush=True)
-        try:
-            data=sample(out/tag,program,mode,idle,env['timebase'])
-            item=dict(status='PASS',order=len(result['rounds']),window=data['window'],
-                      metrics=data.get('metrics'),submit_ns=data['submit_ns'],opened_ns=data['opened_ns'])
-        except (OSError,e.Blocked,ValueError) as exc:
-            item=dict(status='FAIL' if isinstance(exc,ValueError) else 'BLOCKED',reason=str(exc))
-        result['rounds'][tag]=item
-        e.save(out/'summary.json',result)
-    rounds=result['rounds']
-    e.require(rounds and (not only or set(rounds)==set(only)),'unknown round')
-    failures=[v['status'] for v in rounds.values() if v['status']!='PASS']
-    result['status']='FAIL' if 'FAIL' in failures else 'BLOCKED' if failures else 'PASS'
-    if not failures and not only:
-        idle=[v for k,v in rounds.items() if k.startswith('idle')]
-        e.require(all(v['window']==idle[0]['window'] for v in idle),'geometry mismatch')
-        for a,b in ['AB','BC']:
-            result[b+'-'+a]={}
-            for key in ['cpu_pct','irq_s','pkg_s']:
-                delta=[rounds[f'idle-{i}-{b}']['metrics'][key]-rounds[f'idle-{i}-{a}']['metrics'][key]
-                       for i in range(3)]
-                result[b+'-'+a][key]=dict(e.span(delta),pairs=delta)
-    e.save(out/'summary.json',result)
-    return int(bool(failures))
+    out = e.directory('native')
+    print(out, flush=True)
+    rounds, references = {}, {}
+    result = dict(rounds=rounds, status='RUNNING', scope='partial' if only else 'full')
+    summary = out/'summary.json'
+    tag = 'preflight'
+    try:
+        env = result['environment'] = device.device()
+        info = result['build'] = json.loads((program/'build.json').read_text())
+        if not device.connected(env):
+            raise e.Blocked('no active display')
+        e.require(info['source']==e.identity(e.ROOT) and not e.command('git','status','--porcelain'), 'checkout')
+        e.require(info['binaries']==e.digest(program/n for n in ('trellia-egui','trellia-animator','character_player')),
+                  'binary mismatch')
+        expected = {key for key, _, _ in PLAN}
+        e.require(len(expected) == 22, 'invalid 22-round plan')
+        if only:
+            e.require(set(only) <= expected, f'unknown rounds {sorted(set(only)-expected)}')
+            expected = set(only)
+        for tag, mode, idle in schedule():
+            if tag not in expected:
+                continue
+            print(tag, flush=True)
+            e.require(tag not in rounds, 'duplicate round')
+            item = dict(status='RUNNING', order=len(rounds))
+            rounds[tag] = item
+            e.save(summary, result)
+            try:
+                data = sample(out/tag, program, mode, idle, env['timebase'])
+                for key in ('pid','window','submit_ns','opened_ns','output_category',
+                            'audio_format','counts','exit','ready_ns','mode'):
+                    item[key] = data.get(key)
+                c.check_round(item, mode)
+                if idle:
+                    for key in ('cpu_pct','irq_s','pkg_s'):
+                        value = data['metrics'][key]
+                        e.require(math.isfinite(value) and value >= 0, key)
+                    item['metrics'] = data['metrics']
+                c.compare(tag, item, references)
+                item.update(status='PASS')
+            except (ValueError, KeyError, TypeError, IndexError, OSError, e.Blocked) as exc:
+                failure(item, exc)
+            e.save(summary, result)
+        tag = 'aggregate'
+        e.require(set(rounds) == expected and rounds, f'missing rounds {sorted(expected-set(rounds))}')
+        bad = [(k,v) for k,v in rounds.items() if v['status'] != 'PASS']
+        if bad:
+            result.update(status='FAIL' if any(v['status']=='FAIL' for _,v in bad) else 'BLOCKED',
+                          reason='; '.join(f"{k}: {v['reason']}" for k,v in bad))
+        else:
+            if not only:
+                result.update(c.deltas(rounds))
+            result.update(status='PASS')
+    except Exception as exc:
+        failure(result, exc)
+        result['reason'] = f"{tag}: {result['reason']}"
+    e.save(summary, result)
+    return {'PASS':0, 'FAIL':1, 'BLOCKED':2}[result['status']]
+
+
+def failure(item, exc):
+    blocked = isinstance(exc, (e.Blocked, OSError))
+    kind = 'device' if blocked else 'conditions' if isinstance(exc, c.Changed) else 'assertion'
+    item.update(status='BLOCKED' if blocked else 'FAIL', kind=kind, reason=str(exc))
 
 
 if __name__=='__main__':

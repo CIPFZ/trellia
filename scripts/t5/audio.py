@@ -55,15 +55,38 @@ def offline(out, root=e.ROOT, negative=False, prepare_only=False):
     return rows
 
 
+def recovery(rows):
+    # Observe the mock independently of the strict policy verdict.
+    startup = rows['startup']
+    e.require([r[:3] for r in startup] == [[0,0,0], [1,0,0], [0,0,999], [0,0,1000], [0,1500,1500]]
+              and all(len(r)==4 for r in startup)
+              and rows['initial_gap_starts'] == [[startup[0][3]]], 'startup evidence')
+    calls = rows['recovery']
+    e.require([r[0] for r in calls] == [1,10,11,13] and all(len(r)==4 for r in calls)
+              and calls[:2] == [[1,1,1,1], [10,1,1,1]] and calls[2] == [11,1,1,0]
+              and calls[3][1] == calls[3][2] >= 1 and calls[3][3] in (0,1)
+              and rows['late'] == [[1,1]], 'timeout or stale result isolation')
+    violations = []
+    if any(n != int(trigger >= 1000) for _, _, trigger, n in startup):
+        violations.append('startup_gap')
+    if any(r[2] > 1 for r in calls):
+        violations.append('unfinished_opens')
+    return dict(status='FAIL' if violations else 'PASS', violations=violations,
+                source='mock senders, simulated clock', startup=startup, calls=calls,
+                stale_discarded=True, restored=True)
+
+
 def measure(out):
     tests = e.regress(out, 'audio', ['restore_plays_only_the_latest_loop_from_the_start',
                                       'startup_failure_backs_off_six_times_then_stops_waking',
                                       'focus_regain_hints_backend_once'])
     rows = offline(out)
+    policy = recovery(rows)
+    e.save(out/'recovery.json', policy)
     if '--strict-recovery' in sys.argv:
-        e.require(rows['initial_gap_starts']==[[0]] and max(r[2] for r in rows['recovery'])<=1,
-                  "ADR-028 startup gap / unfinished opens: see events.json")
+        e.require(policy['status']=='PASS', f"ADR-028 {policy['violations']}: see recovery.json")
     return dict(tests=tests, bursts=rows['burst'], expired=rows['expired'], mixer='48000 Hz stereo offline',
+                regular='PASS', strict_recovery=policy, strict_required='--strict-recovery' in sys.argv,
                 initial_gap_starts=rows['initial_gap_starts'][0][0],
                 simultaneous_unreturned=max(r[2] for r in rows['recovery']))
 
