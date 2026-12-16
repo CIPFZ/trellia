@@ -1,4 +1,6 @@
 // 仅由 native.py 在临时副本中编译。所用工作台和原始输入路径与正式入口相同。
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 struct Probe {
@@ -7,16 +9,28 @@ struct Probe {
     dir: PathBuf,
     ready: Option<Instant>,
     callbacks: u64,
+    done: Arc<AtomicBool>,
+    log: Option<std::fs::File>,
     sent: bool,
     stage: usize,
     frame: u32,
 }
 impl eframe::App for Probe {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // 最小化后可能只进入 logic。收尾不依赖再绘制一次窗口。
+        if self.done.load(Ordering::Acquire) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.app.filter_input(ctx, raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.done.load(Ordering::Acquire) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if ctx.current_pass_index() != 0 {
             self.app.show(ui);
             return;
@@ -133,16 +147,32 @@ impl eframe::App for Probe {
             self.ready = Some(Instant::now());
             self.callbacks = 0;
             let end = ctx.clone();
+            let done = Arc::clone(&self.done);
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(63));
-                end.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                done.store(true, Ordering::Release);
+                end.send_viewport_cmd(egui::ViewportCommand::Close);
                 end.request_repaint();
             });
             println!("ready");
+            std::io::stdout().flush().unwrap();
         }
-        if self.ready.is_some_and(|t| t.elapsed().as_secs() >= 63) {
-            println!("callbacks {}", self.callbacks);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if let (Some(start), Some(log)) = (self.ready, self.log.as_mut()) {
+            let (focus, visible, events) = ctx.input(|i| {
+                (
+                    i.focused,
+                    i.viewport().occluded != Some(true) && i.viewport().minimized != Some(true),
+                    i.raw.events.len(),
+                )
+            });
+            writeln!(
+                log,
+                "{} {focus} {visible} {events} {}",
+                start.elapsed().as_nanos(),
+                ctx.has_requested_repaint()
+            )
+            .unwrap();
         }
     }
 }
@@ -151,6 +181,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = args.next().unwrap().into_string().unwrap();
     let dir = PathBuf::from(args.next().unwrap());
     let path = PathBuf::from(args.next().unwrap());
+    let log = if mode == "capture" {
+        None
+    } else {
+        Some(std::fs::File::create_new(
+            dir.join(format!("{mode}.frames")),
+        )?)
+    };
     let defs = fonts(None)?;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -173,6 +210,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 dir,
                 ready: None,
                 callbacks: 0,
+                done: Arc::new(AtomicBool::new(false)),
+                log,
                 sent: false,
                 stage: 0,
                 frame: 0,

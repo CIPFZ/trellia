@@ -8,6 +8,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import traceback
 from measure import ROOT, OUTPUT, FOX
 
 sys.path.insert(0,str(ROOT/"scripts/e5"))
@@ -35,29 +36,57 @@ def build(out):
     return exe
 
 
-def record(exe,mode,out):
-    log=out/(mode+".stderr")
-    with log.open("w") as err, sp.Popen([exe,mode,out,FOX],stdout=sp.PIPE,stderr=err,text=True,cwd=out) as p:
+def summarize(raw, timebase):
+    """按 device.snap 的字段顺序换算计数，只有 CPU 时间使用 Mach 时基。"""
+    if len(raw) < 2 or min(timebase) <= 0:
+        raise ValueError("缺少进程样本或时基无效")
+    for a, b in zip(raw, raw[1:]):
+        if b[0] <= a[0] or any(y < x for x, y in zip(a[1:5], b[1:5])):
+            raise ValueError("采样时钟或进程计数回退")
+    dt, user, system, _pkg, irq, _, _ = [y-x for x, y in zip(raw[0], raw[-1])]
+    numer, denom = timebase
+    return dict(cpu_percent=100*(user+system)*numer/denom/dt,
+                interrupt_wakeups_s=1e9*irq/dt,
+                rss_peak=max(v[5] for v in raw), rss_end=raw[-1][5])
+
+
+def frames(log, start, end):
+    rows = [line.split() for line in log.splitlines()]
+    if not rows or any(len(row) != 5 for row in rows):
+        raise ValueError("缺少完整回调日志")
+    measured = [r for r in rows if start <= int(r[0]) < end]
+    return dict(callbacks=len(measured),
+                repaint_requested=sum(r[4] == "true" for r in measured),
+                events=sum(int(r[3]) for r in measured),
+                last_focus_visible=next((r[1:3] for r in reversed(rows) if int(r[0]) < end), None))
+
+
+def record(exe, mode, out, timebase):
+    log = out/(mode+".stderr")
+    with log.open("w") as err, sp.Popen([exe, mode, out, FOX], stdin=sp.PIPE,
+                                        stdout=sp.PIPE, stderr=err, text=True, cwd=out) as p:
         try:
-            if not select.select([p.stdout],[],[],30)[0] or p.stdout.readline().strip()!="ready":
+            if not select.select([p.stdout], [], [], 30)[0] or p.stdout.readline().strip() != "ready":
                 raise RuntimeError(f"{mode} 启动失败，见 {log}")
-            time.sleep(1)
-            raw=[]
-            start=time.monotonic()
-            for k in range(61):
-                time.sleep(max(0,start+k-time.monotonic()))
-                raw.append(device.snap(p.pid))
-            logtext=p.communicate(timeout=12)[0]
-            assert p.returncode==0 and "callbacks " in logtext,logtext
-            dt=raw[-1][0]-raw[0][0]
-            result=dict(cpu_percent=100*sum(raw[-1][i]-raw[0][i] for i in [1,2])/dt,
-                        interrupt_wakeups_s=1e9*(raw[-1][3]-raw[0][3])/dt,
-                        rss_peak=max(v[5] for v in raw),rss_end=raw[-1][5],
-                        callbacks_with_resume=logtext.strip(),raw=raw)
-            (out/(mode+".json")).write_text(json.dumps(result,indent=2))
+            base = time.monotonic_ns()
+            time.sleep(2)
+            start = time.monotonic()
+            raw = []
+            with (out/(mode+".jsonl")).open("w") as samples:
+                for k in range(61):
+                    time.sleep(max(0, start+k-time.monotonic()))
+                    raw.append(device.snap(p.pid))
+                    print(json.dumps(raw[-1]), file=samples, flush=True)
+            counts = frames((out/(mode+".frames")).read_text(), raw[0][0]-base, raw[-1][0]-base)
+            result = dict(**summarize(raw, timebase), **counts, start_ns=raw[0][0]-base, raw=raw)
+            (out/(mode+".json")).write_text(json.dumps(result, indent=2))
+            print(mode, counts, flush=True)
+            p.communicate("close\n", timeout=8)
+            if p.returncode:
+                raise RuntimeError(f"{mode} 退出异常，见 {log}")
         finally:
             if p.poll() is None:
-                p.terminate()
+                p.kill()
                 p.wait(timeout=5)
 
 
@@ -95,11 +124,21 @@ def main():
         return
     if not device.displays()["active"]:
         raise SystemExit("未连接图形桌面，无法运行原生窗口")
-    (out/"device.json").write_text(json.dumps(device.device(),indent=2))
-    capture(exe,out)
-    for case in ("empty","idle","paused","hidden"):
-        print(case,flush=True)
-        record(exe,case,out)
+    info=device.device()
+    (out/"device.json").write_text(json.dumps(info,indent=2))
+    if "--metrics-only" not in sys.argv:
+        capture(exe,out)
+    failed = []
+    for case in ("empty", "idle", "paused", "hidden"):
+        print(case, flush=True)
+        try:
+            record(exe, case, out, info["timebase"])
+        except Exception:
+            failed.append(case)
+            (out/(case+".failure")).write_text(traceback.format_exc())
+            traceback.print_exc()
+    if failed:
+        raise SystemExit(f"需复核 {failed}，见 {out}")
     print("采集结束",out)
 
 
