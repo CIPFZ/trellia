@@ -191,6 +191,9 @@ fn finish_window(result: eframe::Result, first: Option<&TextureIssue>) -> anyhow
 struct EguiApp<B = RodioBackend> {
     app: App,
     audio: B,
+    // 仅窗口设备后端需要逐遍检查和主动撤销，不扩展公共 AudioBackend。
+    audio_pending: fn(&B) -> bool,
+    close_audio: fn(&mut B),
     window: WindowTextures,
     textures: paint::TextureCache,
     repaint: repaint::WindowRepaint,
@@ -233,7 +236,10 @@ impl EguiApp {
     fn new(app: App, title: String, ctx: &egui::Context) -> Self {
         let audio = RodioBackend::new();
         audio.attach_window(ctx);
-        Self::with_audio(app, title, audio)
+        let mut window = Self::with_audio(app, title, audio);
+        window.audio_pending = RodioBackend::needs_maintenance;
+        window.close_audio = RodioBackend::close;
+        window
     }
 }
 
@@ -243,6 +249,8 @@ impl<B: AudioBackend> EguiApp<B> {
         Self {
             app,
             audio,
+            audio_pending: |_| false,
+            close_audio: |_| {},
             window: WindowTextures::default(),
             textures: paint::TextureCache::default(),
             repaint: Default::default(),
@@ -279,6 +287,7 @@ impl<B: AudioBackend> EguiApp<B> {
             self.window.before_frame(self.app.world_mut(), limits);
         }
         if self.window.fatal.get().is_some() {
+            (self.close_audio)(&mut self.audio);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return None;
         }
@@ -289,7 +298,13 @@ impl<B: AudioBackend> EguiApp<B> {
         });
         self.paint(ui, limits);
         trellia_scene::run_ui_hooks(self.app.world_mut(), ctx);
-        if exit.is_some() {
+        if let Some(exit) = exit
+            && !self.repaint.closing
+        {
+            // 退出帧仍交付一次，但先撤销设备链路，避免维护启动新任务。
+            if exit {
+                (self.close_audio)(&mut self.audio);
+            }
             self.play_audio();
         }
         exit
@@ -330,6 +345,9 @@ impl<B: AudioBackend> EguiApp<B> {
 impl<B: AudioBackend> eframe::App for EguiApp<B> {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         if raw.viewport_id == egui::ViewportId::ROOT {
+            if raw.viewport().close_requested() {
+                (self.close_audio)(&mut self.audio);
+            }
             self.repaint.begin_input();
             self.audio_wake.observe(raw);
         }
@@ -339,6 +357,7 @@ impl<B: AudioBackend> eframe::App for EguiApp<B> {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.repaint.logic(self.app.world(), ctx);
         if self.window.fatal.get().is_some() {
+            (self.close_audio)(&mut self.audio);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -365,7 +384,9 @@ impl<B: AudioBackend> EguiApp<B> {
         }
         if self.window.fatal.get().is_none() && !self.repaint.closing {
             // 设备重试期限由后端持有，每遍按剩余时间续约，避免冻结窗口错过。
-            if let Some(due) = self.audio_wake.due {
+            if (self.audio_pending)(&self.audio) {
+                ctx.request_repaint();
+            } else if let Some(due) = self.audio_wake.due {
                 ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
             }
             repaint::schedule(self.app.world(), ctx, &self.shown_title);

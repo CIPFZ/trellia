@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -15,16 +15,25 @@ const REPORT_PERIOD: Duration = Duration::from_secs(10);
 
 /// 从音频线程或打开线程唤醒根窗口。窗口创建前为空操作。
 #[derive(Default)]
-pub(crate) struct Waker(OnceLock<egui::Context>);
+pub(crate) struct Waker {
+    context: OnceLock<egui::Context>,
+    closed: AtomicBool,
+}
 
 impl Waker {
     pub fn attach(&self, ctx: egui::Context) {
-        let _ = self.0.set(ctx);
+        let _ = self.context.set(ctx);
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 
     pub fn wake(&self) {
-        if let Some(ctx) = self.0.get() {
-            ctx.request_repaint();
+        if !self.closed.load(Ordering::Acquire)
+            && let Some(ctx) = self.context.get()
+        {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 }
@@ -33,20 +42,31 @@ impl Waker {
 #[derive(Default)]
 pub(crate) struct StreamSignal {
     broken: AtomicBool,
+    active: AtomicBool,
     broken_kind: Mutex<Option<CpalErrorKind>>,
     reroutes: AtomicU32,
     xruns: AtomicU32,
     others: AtomicU32,
     other_kind: Mutex<Option<CpalErrorKind>>,
-    waker: Arc<Waker>,
+    waker: Weak<Waker>,
 }
 
 impl StreamSignal {
-    pub fn new(waker: Arc<Waker>) -> Self {
+    pub fn new(waker: Weak<Waker>) -> Self {
         Self {
             waker,
             ..Self::default()
         }
+    }
+
+    pub fn activate(&self) -> bool {
+        // 两个线程各写一位再读另一位，顺序一致性防止双方都漏读。
+        self.active.store(true, Ordering::SeqCst);
+        !self.broken.load(Ordering::SeqCst)
+    }
+
+    pub fn deactivate(&self) {
+        self.active.store(false, Ordering::SeqCst);
     }
 
     /// cpal 错误回调。只有设备不可用和流失效需要重建；健康流随系统路由切换时只计数。
@@ -56,8 +76,11 @@ impl StreamSignal {
                 if let Ok(mut kind) = self.broken_kind.try_lock() {
                     kind.get_or_insert(err.kind());
                 }
-                if !self.broken.swap(true, Ordering::AcqRel) {
-                    self.waker.wake();
+                if !self.broken.swap(true, Ordering::SeqCst)
+                    && self.active.load(Ordering::SeqCst)
+                    && let Some(waker) = self.waker.upgrade()
+                {
+                    waker.wake();
                 }
             }
             CpalErrorKind::DeviceChanged => {
@@ -214,7 +237,7 @@ impl Opened {
 
 /// 只打开当前系统默认输出。缓冲区交给系统决定，失败时只在同一设备上尝试其他受支持配置，
 /// 所有尝试都沿用同一缓冲策略和错误回调，不枚举其他设备。
-pub(crate) fn open_default_output(waker: &Arc<Waker>) -> Result<Opened, OpenFailure> {
+pub(crate) fn open_default_output(waker: &Weak<Waker>) -> Result<Opened, OpenFailure> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or_else(|| OpenFailure::plain("找不到系统默认输出设备"))?;
@@ -227,7 +250,7 @@ pub(crate) fn open_default_output(waker: &Arc<Waker>) -> Result<Opened, OpenFail
         sample_format: supported.sample_format(),
         buffer: BufferSize::Default,
     };
-    let signal = Arc::new(StreamSignal::new(Arc::clone(waker)));
+    let signal = Arc::new(StreamSignal::new(waker.clone()));
     let callback = Arc::clone(&signal);
     let mut sink = rodio::DeviceSinkBuilder::default()
         .with_device(device)
@@ -276,7 +299,7 @@ mod tests {
 
     #[test]
     fn callback_only_breaks_on_lost_or_invalid_streams() {
-        let signal = StreamSignal::new(Arc::default());
+        let signal = StreamSignal::default();
         for kind in [
             CpalErrorKind::DeviceChanged,
             CpalErrorKind::Xrun,
@@ -299,7 +322,7 @@ mod tests {
 
     #[test]
     fn stream_report_aggregates_and_rate_limits() {
-        let signal = StreamSignal::new(Arc::default());
+        let signal = StreamSignal::default();
         let mut report = StreamReport::default();
         let t0 = Instant::now();
         signal.report(&CpalError::new(CpalErrorKind::Xrun));
