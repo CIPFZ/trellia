@@ -164,7 +164,8 @@ def portable(report):
 def probe(report, name, runner, resource):
     if not runner.is_file() or not runner.stat().st_size:
         raise Blocked(f"{name} 缺少专项脚本")
-    env = dict(VERIFY_RUN=report.out.name, VERIFY_RESOURCE="")
+    env = dict(VERIFY_RUN=report.out.name, VERIFY_RESOURCE="",
+               VERIFY_BASE=report.data.get("base") or "")
     if resource:
         if not resource.is_file() or not resource.stat().st_size:
             raise Blocked(f"{name} 指定资源不可用")
