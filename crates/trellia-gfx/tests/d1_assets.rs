@@ -523,3 +523,6 @@ fn manual_path_entry_needs_explicit_binding() {
 
 #[path = "d1_assets/d2.rs"]
 mod d2;
+
+#[path = "d1_assets/temp_roots.rs"]
+mod temp_roots;
