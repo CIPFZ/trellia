@@ -43,6 +43,62 @@ def check_examples(report, old, new):
     return found
 
 
+# ADR-041 独立章节库。构建前先查所有直接声明，包含不在本平台激活的边。
+STORY = "trellia-story"
+STORY_TREE = ("cargo", "tree", "--frozen", "-p", STORY, "--target", "all",
+              "-e", "normal,build,dev", "--prefix", "none", "--format", "{p}")
+
+
+def story_dependencies(meta):
+    root = Path(meta["workspace_root"])
+    found = [p for p in meta["packages"] if p["name"] == STORY]
+    require(len(found) == 1, f"缺少或重复的 {STORY}")
+    story = found[0]
+    require(Path(story["manifest_path"]) == root/"crates"/STORY/"Cargo.toml"
+            and story["id"] in meta["workspace_default_members"], "章节库位置或默认成员身份异常")
+    for p in meta["packages"]:
+        for dep in p["dependencies"]:
+            require(dep["name"] != STORY, f"{p['name']} 反向依赖 {STORY}")
+    expected = {"serde": ["derive"], "ron": []}
+    deps = story["dependencies"]
+    require(len(deps) == len(expected) and {d["name"] for d in deps} == expected.keys(),
+            f"{STORY} 直接依赖只允许 serde 和 ron")
+    for d in deps:
+        require(d["kind"] is None and d["target"] is None and not d["optional"]
+                and d["rename"] is None and not d.get("path")
+                and d["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+                and d["uses_default_features"] and d["features"] == expected[d["name"]],
+                f"{STORY} 的 {d['name']} 来源、别名、功能或依赖类型异常")
+
+
+def story_tree(output):
+    # 当前锁定的 serde derive 和 ron 闭包。拒绝同名本地补丁或第二个版本。
+    expected = {STORY, "serde", "serde_core", "serde_derive", "proc-macro2", "quote",
+                "syn", "unicode-ident", "ron", "bitflags", "once_cell", "typeid"}
+    versions = {}
+    for i, line in enumerate(output.splitlines()):
+        name, _, detail = line.partition(" ")
+        if i == 0:
+            require(name == STORY, "章节库依赖树根错误")
+        else:
+            detail = detail.removesuffix(" (*)").removesuffix(" (proc-macro)")
+            require(name != STORY and re.fullmatch(r"v\d+\.\d+\.\d+", detail),
+                    f"章节库依赖来源异常 {line}")
+        require(versions.setdefault(name, detail) == detail, f"章节库依赖多版本 {name}")
+    require(versions.keys() == expected, f"章节库依赖树差异 {sorted(versions.keys() ^ expected)}")
+    return sorted(versions)
+
+
+def story(report):
+    with report.task("trellia-story-default") as item:
+        metadata, _ = report.run(report.root, "cargo", "metadata", "--frozen", "--no-deps",
+                                 "--format-version", "1")
+        story_dependencies(json.loads(metadata))
+        tree, _ = report.run(report.root, *STORY_TREE)
+        item["dependencies"] = story_tree(tree)
+        report.run(report.root, "cargo", "build", "--release", "--frozen", "-p", STORY, "--lib")
+
+
 def features(report):
     root = report.root
     for package, mode in [("trellia-core", "default"), ("trellia-animation", "default"),

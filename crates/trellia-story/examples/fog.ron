@@ -1,0 +1,21 @@
+(
+ format:1, work:"fog", version:"r1", chapter:"river", start:"S1",
+ vars:[("lit",Bool(false))],
+ nodes:[
+  ("S1",Line(speaker:"小狐狸",text:"小狐狸问：“是先留下点盏灯，还是趁雾还浅，赶到渡口？”",next:"C1")),
+  ("C1",Choice(options:[
+   (id:"light",label:"留下点灯",updates:[Set("lit",Bool(true))],next:"S2"),
+   (id:"leave",label:"先去渡口",updates:[Set("lit",Bool(false))],next:"S3"),
+  ])),
+  ("S2",Line(text:"你擦亮了灯罩。雾里多了一颗很低的星星。",next:"S4")),
+  ("S3",Line(text:"你把信藏进衣襟，踩着湿漉漉的木板跑到渡口。",next:"S4")),
+  ("S4",Line(text:"河对岸，有人轻轻摇了一下铃。",cue:"bell",next:"C2")),
+  ("C2",Choice(options:[
+   (id:"signal",label:"举灯回信",when:Eq("lit",Bool(true)),next:"S5"),
+   (id:"bottle",label:"放出漂流瓶",next:"S6"),
+  ])),
+  ("S5",Line(text:"你举起灯。对岸也亮了一盏，信纸上慢慢浮出两个字——“收到”。",next:"E1")),
+  ("S6",Line(text:"你把信装进瓶子。小狐狸沿着岸边跑，一直送到它变成水面上的一个小点。",next:"E2")),
+  ("E1",End), ("E2",End),
+ ],
+)

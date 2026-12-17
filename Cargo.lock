@@ -2948,6 +2948,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellia-story"
+version = "0.1.0"
+dependencies = [
+ "ron",
+ "serde",
+]
+
+[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

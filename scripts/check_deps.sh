@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 依赖规则检查（SPEC.md 3.2 R1 ～ R5 + 1.5 白名单；细化见 docs/decisions/ADR-002）。
 #
-# 用 `cargo metadata` 解析每个 workspace crate 的直接依赖（normal + build，不含 dev），
+# 用 `cargo metadata` 解析每个 workspace crate 的直接依赖（normal + build；ADR-041 另检查章节库的 dev 和条件依赖），
 # 与下方硬编码的允许表比对。任一违规即打印 crate 名与违规依赖并以非零状态退出。
 #
 # 用法：./scripts/check_deps.sh   （任意目录执行均可）
@@ -15,9 +15,13 @@ metadata="$(mktemp)"
 trap 'rm -f "$metadata"' EXIT
 cargo metadata --format-version 1 --no-deps >"$metadata"
 
-python3 - "$metadata" <<'PY'
+python3 -B - "$metadata" <<'PY'
 import json
+import subprocess
 import sys
+
+sys.path.insert(0, "scripts")
+from verify_tools import STORY, STORY_TREE, story_dependencies, story_tree
 
 # 框架层通用第三方依赖（1.5 白名单中除 egui / eframe / rodio / image / env_logger / anyhow 外的部分）
 COMMON = {"serde", "ron", "hecs", "glam", "rand", "rand_pcg", "log", "thiserror"}
@@ -27,6 +31,7 @@ BACKENDS = {"trellia-egui", "trellia-headless"}
 
 # crate -> (允许的依赖集合, 规则说明)
 ALLOWED = {
+    STORY: ({"serde", "ron"}, "ADR-041"),
     "trellia-animation": ({"glam"}, "ADR-030"),
     # R1：core 只允许 hecs / glam / rand / rand_pcg / serde / log / thiserror
     "trellia-core": ({"hecs", "glam", "rand", "rand_pcg", "serde", "log", "thiserror"}, "R1"),
@@ -58,6 +63,11 @@ with open(sys.argv[1], encoding="utf-8") as f:
     meta = json.load(f)
 
 violations = []
+try:
+    story_dependencies(meta)
+    story_tree(subprocess.check_output(STORY_TREE, encoding="utf-8"))
+except ValueError as exc:
+    violations.append(f"{STORY}: {exc} (ADR-041)")
 checked = 0
 for pkg in meta["packages"]:
     name = pkg["name"]

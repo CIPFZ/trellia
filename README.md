@@ -16,6 +16,7 @@ cargo run --locked --release --example lane_demo
 | 最小窗口 | `cargo run --locked --example hello_window` |
 | 绘制 1,000 个精灵 | `cargo run --locked --release --example sprites -- --count 1000` |
 | 角色关节与单片段播放 | `cargo run --locked --release -p sprites --example character_demo` |
+| 纯文字章节遍历 | `cargo run --locked -p trellia-story --example chapter` |
 | 中文对话与选项 | `cargo run --locked --release -p hello_window --example dialogue` |
 | 角色播放器（点击小狐狸挥手） | `cargo run --locked --release -p character_player -- play assets/demo/fox` |
 
@@ -30,6 +31,7 @@ cargo run --locked --release --example lane_demo
 | [scene](docs/crates/trellia-scene.md) | 切换场景、遮挡和暂停 |
 | [assets](docs/crates/trellia-assets.md) | 加载资源，管理路径和句柄 |
 | [gfx](docs/crates/trellia-gfx.md) | 图集、动画和绘制顺序 |
+| [story](docs/crates/trellia-story.md) | 独立校验单章故事，按标识查看对白、分支与结局 |
 | [animation](crates/trellia-animation/README.md) | 角色层级、附件切换与关键帧采样 |
 | [audio](docs/crates/trellia-audio.md) | 音乐、音效和播放队列 |
 | [egui](docs/crates/trellia-egui.md) | 窗口、纹理检查和按需重绘 |
