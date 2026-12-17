@@ -1,11 +1,12 @@
-//! rodio 音频后端（SPEC.md 11.2，ADR-006；音乐交叉淡化 ADR-011；输出设备 ADR-028）。
+//! rodio 音频后端（SPEC.md 11.2，ADR-006；音乐交叉淡化 ADR-011；输出设备 ADR-028、ADR-039）。
 
+mod attempt;
 mod link;
 mod output;
 
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use link::{Change, Launch, Link, LiveStream};
@@ -102,6 +103,12 @@ pub struct RodioBackend {
     playback: Playback,
 }
 
+impl Drop for RodioBackend {
+    fn drop(&mut self) {
+        self.waker.close();
+    }
+}
+
 impl Default for RodioBackend {
     fn default() -> Self {
         Self::new()
@@ -113,14 +120,13 @@ impl RodioBackend {
     #[must_use]
     pub fn new() -> Self {
         let waker = Arc::new(Waker::default());
-        let initial = output::open_default_output(&waker);
-        match &initial {
-            Ok(opened) => log::info!("音频输出已打开（{}）", opened.format()),
-            Err(e) => log::error!("音频设备初始化失败，降级为静默后端: {e}"),
-        }
-        let launch = Self::launcher(Arc::clone(&waker));
+        let target = Arc::downgrade(&waker);
+        let start = Instant::now();
+        let initial = output::open_default_output(&target);
+        let returned = Instant::now();
+        let launch = Self::launcher(target);
         Self {
-            link: Link::new(initial, launch, Instant::now()),
+            link: Link::new(initial, launch, start, returned),
             report: StreamReport::default(),
             waker,
             playback: Playback::default(),
@@ -128,26 +134,33 @@ impl RodioBackend {
     }
 
     /// 每次在独立线程中打开，结果先入通道再唤醒窗口（ADR-025）。
-    fn launcher(waker: Arc<Waker>) -> Launch<Opened> {
-        Box::new(move || {
-            let (tx, rx) = mpsc::channel();
-            let waker = Arc::clone(&waker);
+    fn launcher(waker: Weak<Waker>) -> Launch<Opened> {
+        Box::new(move |now| {
+            let (pending, mut worker) = attempt::Pending::new(now);
+            let waker = waker.clone();
             std::thread::Builder::new()
                 .name("trellia-audio-open".into())
                 .spawn(move || {
-                    let result = output::open_default_output(&waker);
-                    // 接收端已放弃（超时或退出）时，流随发送失败就地释放。
-                    if tx.send(result).is_ok() {
-                        waker.wake();
-                    }
+                    worker.wake = waker.clone();
+                    worker.run(Instant::now, || output::open_default_output(&waker));
                 })
                 .map_err(|e| OpenFailure::new("无法启动音频打开线程", None, &e))?;
-            Ok(rx)
+            Ok(pending)
         })
     }
 
+    pub(super) fn needs_maintenance(&self) -> bool {
+        self.link.needs_maintenance()
+    }
+
+    pub(super) fn close(&mut self) {
+        self.waker.close();
+        self.link.close();
+        self.playback.drop_players();
+    }
+
     /// 窗口创建后接入唤醒，供流回调与打开线程在等待中的窗口上请求重绘（ADR-025）。
-    pub(crate) fn attach_window(&self, ctx: &egui::Context) {
+    pub(super) fn attach_window(&self, ctx: &egui::Context) {
         self.waker.attach(ctx.clone());
     }
 
@@ -672,5 +685,136 @@ mod tests {
         p.restore(&new);
         assert!(p.fading.is_empty(), "不恢复淡出中的旧曲");
         assert!(energy(&mut new_out) > 0.0);
+    }
+    #[test]
+    fn first_frame_sfx_reaches_offline_mixer_once_after_ui() {
+        use trellia_audio::{AudioPlugin, AudioQueue};
+        use trellia_core::{App, Vec2};
+        struct Offline(Playback, Mixer, usize);
+        impl AudioBackend for Offline {
+            fn handle(&mut self, req: AudioRequest, clips: &Assets<AudioClip>) {
+                self.0.handle(req, clips, Some(&self.1));
+            }
+            fn maintain(&mut self, _: Instant, _: bool) -> Option<Instant> {
+                assert_eq!(self.0.sfx.len(), 1);
+                self.2 += 1;
+                None
+            }
+        }
+        let c = clips();
+        let mut app = App::new();
+        app.add_plugin(trellia_gfx::GfxPlugin::new(Vec2::new(1280., 720.)))
+            .add_plugin(AudioPlugin)
+            .insert_resource(c.assets)
+            .insert_resource(c.blip);
+        trellia_scene::add_ui_hook(&mut app, |world, ctx| {
+            if ctx.current_pass_index() == 0 {
+                let clip = *world.resources.expect::<Handle<AudioClip>>();
+                world.resources.expect_mut::<AudioQueue>().play_sfx(clip);
+            }
+        });
+        let (m, mut source) = mixer();
+        let mut win =
+            crate::EguiApp::with_audio(app, String::new(), Offline(Playback::default(), m, 0));
+        let ctx = egui::Context::default();
+        ctx.add_plugin(trellia_scene::EguiInput::default());
+        ctx.options_mut(|o| o.max_passes = 3.try_into().unwrap());
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            win.run_pass(ui, 0.);
+            if ctx.current_pass_index() < 2 {
+                ctx.request_discard("首帧音效");
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(out.platform_output.num_completed_passes, 3);
+        assert_eq!((win.audio.0.sfx.len(), win.audio.2), (1, 1));
+        assert!(energy(&mut source) > 0.);
+    }
+
+    #[test]
+    fn silent_restart_samples_match_only_new_loop_at_current_gain() {
+        let c = clips();
+        let mut p = Playback::default();
+        let (old, mut out) = mixer();
+        p.handle(
+            AudioRequest::PlayMusic {
+                clip: c.blip,
+                looped: true,
+            },
+            &c.assets,
+            Some(&old),
+        );
+        p.handle(
+            AudioRequest::PlaySfx {
+                clip: c.blip,
+                volume: 1.,
+            },
+            &c.assets,
+            Some(&old),
+        );
+        assert!(energy(&mut out) > 0.);
+        p.drop_players();
+        for req in [
+            AudioRequest::StopMusic,
+            AudioRequest::PlaySfx {
+                clip: c.blip,
+                volume: 1.,
+            },
+            AudioRequest::PlayMusic {
+                clip: c.blip,
+                looped: true,
+            },
+            AudioRequest::SetBusVolume {
+                bus: AudioBus::Sfx,
+                volume: 0.25,
+            },
+            AudioRequest::SetBusVolume {
+                bus: AudioBus::Music,
+                volume: 0.5,
+            },
+            AudioRequest::CrossfadeMusic {
+                clip: c.song,
+                ticks: 60,
+            },
+            AudioRequest::CrossfadeMusic {
+                clip: c.broken,
+                ticks: 60,
+            },
+        ] {
+            p.handle(req, &c.assets, None);
+        }
+        let (new, mut actual) = mixer();
+        p.restore(&new);
+        let (reference, mut expected) = mixer();
+        let mut full = Playback::default();
+        full.handle(
+            AudioRequest::PlayMusic {
+                clip: c.song,
+                looped: true,
+            },
+            &c.assets,
+            Some(&reference),
+        );
+        let samples: Vec<_> = actual.by_ref().take(9600).collect();
+        assert_eq!(samples.len(), 9600);
+        assert!(samples.iter().any(|s| s.abs() > 1e-6));
+        assert_eq!(
+            samples,
+            expected
+                .by_ref()
+                .take(9600)
+                .map(|x| x * 0.5)
+                .collect::<Vec<_>>()
+        );
+        assert!(p.sfx.is_empty() && p.fading.is_empty());
+        p.handle(
+            AudioRequest::PlaySfx {
+                clip: c.blip,
+                volume: 0.5,
+            },
+            &c.assets,
+            Some(&new),
+        );
+        assert!((p.sfx[0].2.volume() - 0.125).abs() < 1e-6);
     }
 }
