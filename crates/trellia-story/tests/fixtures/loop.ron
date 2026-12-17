@@ -1,0 +1,5 @@
+(format:1,work:"turn",version:"r1",chapter:"pier",start:"desk",vars:[],nodes:[
+ ("desk",Choice(options:[
+  (id:"again",label:"等一班",next:"desk"),
+  (id:"leave",label:"上船",next:"harbor")
+ ])),("harbor",End)])

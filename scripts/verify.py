@@ -226,12 +226,14 @@ def history(report, fetch):
 def basic(report):
     import verify_animator
     import verify_g2
+    import verify_tools
     with report.task("self-test") as item:
         _, err = report.run(ROOT, *PY, "-m", "unittest", "discover", "-s", "scripts",
                             "-p", "test_verify*.py")
         match = re.search(r"Ran ([1-9]\d*) tests?", err)
         require(match and err.strip().endswith("OK"), "验证器自测没有执行")
         item["passed"] = int(match[1])
+    verify_tools.story(report)
     verify_g2.check(report)
     with report.task("fmt"):
         report.run(ROOT, "cargo", "fmt", "--all", "--", "--check")

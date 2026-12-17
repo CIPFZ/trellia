@@ -1,0 +1,13 @@
+[package]
+name = "trellia-story"
+description = "Trellia 短篇叙事章节校验与只读遍历"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+ron.workspace = true
+
+[lints]
+workspace = true

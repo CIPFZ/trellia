@@ -1,0 +1,20 @@
+(
+ format:1, work:"platform", version:"draft1", chapter:"lasttram", start:"station",
+ vars:[("punched",Bool(false)),("coins",Int(0,2,2))],
+ nodes:[
+  ("empty",End),
+  ("riverside",Line(text:"车门开了。隔着一条河，昨天那扇亮着灯的窗户正朝你驶来。",next:"arrived")),
+  ("turnstile",Choice(options:[
+    (id:"board",label:"上车",when:Eq("punched",Bool(true)),next:"riverside")
+  ],fallback:"missed")),
+  ("clock",Line(text:"站台的钟又慢了一分钟。",cue:"tick",next:"counter")),
+  ("station",Line(text:"末班电车到了。你摸出两枚硬币。",next:"counter")),
+  ("arrived",End),
+  ("missed",Line(text:"你把两枚硬币叠在铁轨旁，等下一班天亮。",next:"empty")),
+  ("counter",Choice(options:[
+    (id:"pay",label:"打票",when:Not(Eq("coins",Int(0))),updates:[Add("coins",-1),Set("punched",Bool(true))],next:"clock"),
+    (id:"returncoin",label:"退一枚",updates:[Set("punched",Bool(false)),Add("coins",1)],next:"clock"),
+    (id:"walk",label:"去检票口",next:"turnstile")
+  ])),
+ ],
+)

@@ -1,0 +1,28 @@
+(
+ format:1, work:"kite", version:"v1", chapter:"hill", start:"shed",
+ vars:[("cloth",Enum(["plain","red","blue"],"plain")),("turns",Int(0,2,0))],
+ nodes:[
+  ("shed",Line(text:"屋顶的风向袋睡着了。阿婆把一只旧风筝搁在我膝上。",next:"patch")),
+  ("patch",Choice(options:[
+   (id:"sun",label:"缝上红布",updates:[Set("cloth",Tag("red"))],next:"tail"),
+   (id:"sea",label:"缝上蓝布",updates:[Set("cloth",Tag("blue"))],next:"bow"),
+  ])),
+  ("tail",Line(text:"我把碎布剪成两条鱼尾。",next:"hilltop")),
+  ("bow",Line(text:"我把剩下的布打了个水手结。",next:"hilltop")),
+  ("hilltop",Jump("wind")),
+  ("wind",Line(text:"风线贴着手掌，像细细的脉搏。",cue:"rustle",next:"spool")),
+  ("spool",Choice(options:[
+   (id:"windup",label:"再绕一圈",when:Lt("turns",Int(2)),next:"tighten"),
+   (id:"fly",label:"松开手",next:"gust"),
+  ])),
+  ("tighten",Assign(updates:[Add("turns",1)],next:"wind")),
+  ("gust",Branch(cases:[
+   (All([Eq("cloth",Tag("red")),Eq("turns",Int(2))]),"sunset"),
+   (Any([Eq("cloth",Tag("blue")),Not(Eq("turns",Int(0)))]),"wave"),
+  ],otherwise:"grass")),
+  ("sunset",Line(text:"天上多了一条小红鱼。",next:"high")),
+  ("wave",Line(text:"风筝擦过山梁，又折回来和我招手。",next:"high")),
+  ("grass",Line(text:"它在草尖歇下，接住一颗露珠。",next:"low")),
+  ("high",End), ("low",End),
+ ],
+)
