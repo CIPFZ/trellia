@@ -1,18 +1,29 @@
 # hello_window 与中文阅读示例
 
-在仓库根目录运行。第一条命令打开基础窗口，第二条使用原固定故事，第三条启用正式会话。
+在仓库根目录运行。以下命令依次打开基础窗口、固定短篇、内置章节和本地章节试读。
 
 ```sh
 cargo run -p hello_window --example hello_window
 cargo run -p hello_window --example dialogue
 cargo run -p hello_window --features story --example dialogue -- --story
+cargo run --locked --release -p hello_window --features story --example dialogue -- --story-file crates/trellia-story/examples/fog.ron
 ```
 
 `--story` 只使用内置的[《雾里的回信》](../../crates/trellia-story/examples/fog.ron)，不接收外部路径。仅编译 story 功能仍打开固定演示。旧版截图参数 `--capture 目录` 只适用于固定演示。
 
 找不到中文字体时，在示例参数中加 `--font '路径[#字面索引]'`，或设置 `TRELLIA_DIALOGUE_FONT`。示例在开窗前验证章节、字体和所需文案。字体路径无效或缺字时请换用覆盖所需字符的字体。
 
-| 在正式会话中 | 键盘 |
+## 试读本地章节
+
+把最后一条命令中的文件名换成自己的路径，含空格时用引号包住。相对路径从启动目录算起。只传一个可信本地目录中的 UTF-8 `.ron` 普通文件，后缀不区分大小写，文件最多 256 KiB。请使用实际路径，沿途目录和文件都不能是符号链接或重解析点。不要使用网络路径、设备或备用数据流。
+
+`--story-file` 不能与 `--story`、`--capture` 混用，也不接受存档目录。参数错误退出码为 2。文件读取、章节校验、[显示限额](../../docs/decisions/ADR-043-story-file.md#外部显示限额)或字体检查失败时退出码为 1，窗口不会打开。检查包括条件隐藏项和未走到的节点。请按终端提示定位节点或字段，缩短过长的正文或标签，移除不可见内容，或换用合适的字体。
+
+“剧情试读 · 进度仅本次有效”窗口只使用启动时读入的章节。修改文件后请重新运行，重新试读从头开始。章节不能指定外部资源，未登记的声音提示不会播放。
+
+## 阅读与改选
+
+| 内置章节与本地试读 | 键盘 |
 |---|---|
 | 补全本页，再确认翻页或推进。选择时确认当前项 | Enter 或空格 |
 | 切换选项 | 方向键或 Tab |
@@ -26,4 +37,4 @@ cargo run -p hello_window --features story --example dialogue -- --story
 
 默认冻结背景模拟。加 `--live` 让背景继续模拟，加 `--shared-keys` 让背景使用键盘并用鼠标阅读。历史打开时会暂时接管输入。章节的 bell 提示使用[已有合成短音](../../assets/demo/SOURCES.md)，设备不可用时仍可继续阅读。
 
-库调用可使用原来的 `dialogue::build_app`，或在启用 story 后调用 `dialogue::build_story_app(font_source, freeze, keyboard)`。后者在开窗前返回装配结果。原 `dialogue::progress` 只报告固定演示进度。
+库调用可使用原来的 `dialogue::build_app`，或在启用 story 后调用 `dialogue::build_story_app(font_source, freeze, keyboard)`。自行编译的章节可以用 `dialogue::build_story_app_with(font_source, freeze, keyboard, dialogue::Launch::Preview(chapter))` 传入，`chapter` 为 `Arc<trellia::story::Chapter>`。两种章节入口都在开窗前返回装配结果。原 `dialogue::progress` 只报告固定演示进度。

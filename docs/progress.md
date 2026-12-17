@@ -4,6 +4,6 @@
 - 桌面实测还需覆盖 Windows 集显、Linux 桌面和胜利后重开。
 - [音频设备](decisions/ADR-028-audio-output-device.md)已在 macOS 上用内置扬声器和蓝牙实测通过：两种设备启动、游戏中双向切换、蓝牙断开重连、休眠唤醒均正常出声，主观延迟无异常。仍需验证有线或 USB 设备、无设备启动及重试用尽后的焦点恢复（Mac mini 总有内置扬声器，无法复现），以及 Windows、Linux 的同类场景。
 - [中文对话框](decisions/ADR-031-dialogue-reader.md)已在 macOS 原生窗口完成截图和两种键盘模式的人工验收。Windows、Linux 的原生窗口与系统中文字体探测尚未实测，可运行 `cargo run --release -p hello_window --example dialogue -- --capture 目录` 自动截图并核对，退出码非 0 即失败。
-- [正式章节阅读界面](story/k3-gates.md)的真实键鼠、系统中文输入法及跨平台原生窗口仍须分别验证。固定短篇的截图和人工验收只覆盖原路径。
+- [内置章节与本地试读](story/k3-gates.md)的真实键鼠、系统中文输入法及跨平台原生窗口仍须分别验证。固定短篇的截图和人工验收只覆盖原路径。
 - [现有性能数据](engine-stage-1.md#窗口性能)只覆盖 CPU 提交和进程指标。GPU 耗时、显存、功耗和输入到显示的延迟需独立测量。
 - [角色播放器](decisions/ADR-036-character-directory-and-player.md)已在 macOS 原生窗口用 `--capture` 自动截图核对眨眼、铃声提示、淡回与诊断面板，点击走同一命中路径但由程序发起。真人鼠标点击、暂停与重置手感，以及 Windows、Linux 的原生窗口尚未实测，可运行 `cargo run --release -p character_player -- play assets/demo/fox`。窗口模式仍会打开默认音频输出。

@@ -1,4 +1,4 @@
-//! UC-83。示例内唯一会话、内存进度与有序交接。只有场景 Update 推进故事。
+//! UC-83、UC-84。示例内唯一会话、内存进度与有序交接。只有场景 Update 推进故事。
 use std::{collections::BTreeSet, sync::Arc};
 
 use super::{
@@ -19,6 +19,7 @@ use trellia::{
     },
 };
 
+mod admission;
 #[cfg(test)]
 mod tests;
 
@@ -33,21 +34,77 @@ pub fn build_story_app(
     freeze: bool,
     keyboard: KeyboardPolicy,
 ) -> Result<App, String> {
-    let chapter = Chapter::from_ron(FOG).map_err(|err| err.to_string())?;
+    build_story_app_with(font, freeze, keyboard, Launch::Embedded)
+}
+
+/// 正式阅读示例的章节来源，仅使用进程内单槽。对应 UC-84。
+pub enum Launch {
+    /// 内置《雾里的回信》，与 [`build_story_app`] 等价。对应 UC-83。
+    Embedded,
+    /// 试读已编译的独立章节，宿主仍须检查全部文案。对应 UC-84。
+    Preview(Arc<Chapter>),
+}
+
+impl Launch {
+    fn prepare(self) -> Result<(Arc<Chapter>, bool), String> {
+        match self {
+            Self::Embedded => Ok((
+                Arc::new(Chapter::from_ron(FOG).map_err(|e| e.to_string())?),
+                false,
+            )),
+            Self::Preview(chapter) => {
+                admission::admit(&chapter)?;
+                Ok((chapter, true))
+            }
+        }
+    }
+}
+
+/// 新建独立的阅读示例。复用传入的只读章节，不访问章节文件或已有存档。对应 UC-84。
+///
+/// # Errors
+/// 章节、显示限额、字体预检或会话初始化失败时，返回启动诊断。
+pub fn build_story_app_with(
+    font: FontSource,
+    freeze: bool,
+    keyboard: KeyboardPolicy,
+    launch: Launch,
+) -> Result<App, String> {
+    let (chapter, external) = launch.prepare()?;
     let mut required = String::from(story_ui::UI_TEXT);
     required.push_str("背景点击模拟步游戏按键旁白没有可跳过的已读对白没有保存的进度已停止跳过操作仍在等待阅读请求已达上限");
-    for text in chapter.display_texts() {
-        required.push_str(text);
-    }
-    let font = BodyFont::load(font, &required).map_err(|e| e.to_string())?;
-    assemble(
-        Arc::new(chapter),
+    let font = if external {
+        required.push_str("剧情试读进度仅本次有效已保存操作未完成0123456789");
+        admission::font(&chapter, font, required)?
+    } else {
+        for text in chapter.display_texts() {
+            required.push_str(text);
+        }
+        BodyFont::load(font, &required).map_err(|e| e.to_string())?
+    };
+    assemble_mode(
+        chapter,
         DialogueConfig {
             font: Some(font),
             freeze,
             keyboard,
         },
+        external,
     )
+}
+
+fn assemble_mode(
+    chapter: Arc<Chapter>,
+    config: DialogueConfig,
+    external: bool,
+) -> Result<App, String> {
+    let mut app = assemble(chapter, config)?;
+    app.world_mut()
+        .resources
+        .get_mut::<StoryMailbox>()
+        .ok_or("host 初始化阅读界面失败")?
+        .external = external;
+    Ok(app)
 }
 
 pub(super) fn assemble(chapter: Arc<Chapter>, config: DialogueConfig) -> Result<App, String> {
@@ -152,6 +209,7 @@ enum Slot {
 }
 
 pub(super) struct StoryMailbox {
+    pub(super) external: bool,
     binding: Binding,
     ticket: Ticket,
     attempt: u64,
@@ -169,6 +227,7 @@ impl StoryMailbox {
     pub(super) fn new(view: View<'_>, keyboard: KeyboardPolicy) -> Self {
         let binding = Binding::new();
         Self {
+            external: false,
             binding: binding.clone(),
             ticket: view.ticket(),
             attempt: 0,
@@ -305,6 +364,7 @@ impl Host {
                         KeyboardPolicy::Shared
                     },
                 );
+                fresh.external = m.external;
                 fresh.saved = m.saved.take();
                 *m = fresh;
                 return;

@@ -435,3 +435,124 @@ fn only_story_choices_hide_counter_labels() {
     assert_eq!(fixed.ui().reader.phase(), Phase::Choice);
     assert_eq!(labels(&fixed).len(), 2);
 }
+
+#[test]
+fn f2_preview_rejects_hidden_invalid_text_before_font_io() {
+    let raw = r#"(format:1,work:"w",chapter:"c",version:"v",start:"E",vars:[],nodes:[
+       ("E",End), ("Z",Choice(options:[(id:"o",label:"bad\nlabel",next:"E")]))])"#;
+    let chapter = Chapter::from_ron(raw.as_bytes()).unwrap();
+    let err = build_story_app_with(
+        FontSource::parse("no-font"),
+        true,
+        KeyboardPolicy::Exclusive,
+        Launch::Preview(Arc::new(chapter)),
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("display control Z Label o"), "{err}");
+    assert!(!err.contains("bad"));
+}
+
+#[test]
+fn f4_preview_is_bound_to_one_chapter_and_never_inherits_a_slot() {
+    let open = |text: &str| {
+        let src = format!(
+            r#"(format:1,work:"fog",version:"r1",chapter:"river",start:"S1",
+            vars:[], nodes:[("S1",Line(text:"{text}",cue:"unknown",next:"E")),("E",End)])"#
+        );
+        let chapter = Arc::new(Chapter::from_ron(src.as_bytes()).unwrap());
+        let (c, external) = Launch::Preview(chapter.clone()).prepare().unwrap();
+        assert!(external && Arc::ptr_eq(&chapter, &c));
+        let app = assemble_mode(c, DialogueConfig::default(), external).unwrap();
+        let mut demo = Demo(trellia::run_headless(app));
+        for _ in 0..3 {
+            demo.idle();
+        }
+        assert!(demo.mailbox().external);
+        assert!(Arc::ptr_eq(
+            &chapter,
+            &demo.world().resources.expect::<Host>().chapter
+        ));
+        demo
+    };
+    let mut first = open("旧稿");
+    first.tap(Key::S);
+    first.idle();
+    first.advance();
+    first.check("E");
+    let mut next = open("新稿");
+    let fresh = next.world().resources.expect::<Host>();
+    assert!(fresh.slot.is_none() && fresh.seen.is_empty());
+    first.op(Key::L);
+    assert_eq!(first.ui().reader.text().as_deref(), Some("旧稿"));
+    let host = first.world().resources.expect::<Host>();
+    assert!(host.slot.is_some() && host.seen.len() == 1);
+    let ticket = next.view().ticket();
+    for k in [Key::K, Key::L] {
+        next.tap(k);
+        next.idle();
+    }
+    assert_eq!(next.ui().reader.text().as_deref(), Some("新稿"));
+    assert_eq!(next.view().ticket(), ticket);
+    assert!(first.0.take_audio_log().is_empty() && next.0.take_audio_log().is_empty());
+}
+
+#[test]
+fn f2_preview_counts_bytes_clusters_blank_rows_and_hidden_labels() {
+    fn admit(speaker: &str, body: &str, last: &str) -> Result<(), String> {
+        let options = (0..5)
+            .map(|i| format!(r#"(id:"o{i}",label:"{}",next:"E"),"#, "a".repeat(24)))
+            .collect::<String>();
+        let src = format!(
+            r#"(format:1,work:"w",chapter:"c",version:"v",start:"L",vars:[],nodes:[
+            ("L",Line(speaker:{speaker:?},text:{body:?},next:"C")),
+            ("C",Choice(options:[{options}(id:"z",label:{last:?},when:Not(Always),next:"E")])),
+            ("E",End)])"#
+        );
+        admission::admit(&Chapter::from_ron(src.as_bytes()).unwrap())
+    }
+    let speaker = "🦊".repeat(8);
+    let body = "🦊".repeat(128);
+    admit(&speaker, &body, "12345678").unwrap();
+    for (s, b, l, reason) in [
+        (&format!("{speaker}a")[..], "x", "z", "bytes"),
+        ("123456789", "x", "z", "units"),
+        ("", &format!("{body}a"), "z", "bytes"),
+        ("", &format!("{}\n\n", "x".repeat(127)), "z", "units"),
+        ("", &format!("x{}", "\n".repeat(9)), "z", "lf"),
+        ("", &format!("x{}", "\u{301}".repeat(16)), "z", "cluster"),
+        ("", "x", "\u{200b}", "invisible"),
+        ("", "x", "123456789", "group"),
+    ] {
+        let err = admit(s, b, l).unwrap_err();
+        assert!(err.starts_with(&format!("display {reason} ")), "{err}");
+    }
+}
+
+#[test]
+fn f2_preview_charges_repeated_bytes_but_counts_each_scalar_once() {
+    fn admit(bodies: &[String]) -> Result<(), String> {
+        let mut src = String::from(
+            r#"(format:1,work:"w",chapter:"c",version:"v",start:"E",vars:[],nodes:[("E",End)"#,
+        );
+        for (i, body) in bodies.iter().enumerate() {
+            src.push_str(&format!(r#",("L{i}",Line(text:"{body}",next:"E"))"#));
+        }
+        src.push_str("])");
+        admission::admit(&Chapter::from_ron(src.as_bytes()).unwrap())
+    }
+    let mut bodies = vec!["🦊".repeat(128); 128];
+    admit(&bodies).unwrap();
+    bodies.push("x".into());
+    assert!(admit(&bodies).unwrap_err().starts_with("display total "));
+    let mut unique: Vec<String> = (0..16)
+        .map(|i| {
+            (0..128)
+                .map(|j| char::from_u32(0x4e00 + i * 128 + j).unwrap())
+                .collect()
+        })
+        .collect();
+    admit(&unique).unwrap();
+    unique.push("x".into());
+    assert!(admit(&unique).unwrap_err().starts_with("display scalars "));
+}

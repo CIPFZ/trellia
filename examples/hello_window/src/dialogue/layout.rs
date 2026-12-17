@@ -231,10 +231,23 @@ fn wrap_paragraph(
         .filter(|&i| can_break(gs[i], gs[i + 1]))
         .chain(std::iter::once(gs.len() - 1))
         .collect();
+    // 字素的末尾可能恰好是空白标量，如 U+0600 + 空格。
+    // 只移除整簇空白，不能按标量 trim_end 切断字素。
+    let mut visible = 0;
+    let trimmed_ends: Vec<_> = gs
+        .iter()
+        .zip(&ends)
+        .map(|(g, &end)| {
+            if !g.chars().all(char::is_whitespace) {
+                visible = end;
+            }
+            visible
+        })
+        .collect();
     let mut start_g = 0usize;
     let mut start_b = 0usize;
     while start_g < gs.len() {
-        let trimmed = |end_g: usize| start_b + par[start_b..ends[end_g]].trim_end().len();
+        let trimmed = |end_g: usize| start_b.max(trimmed_ends[end_g]);
         let mut fits = |end_g: usize| {
             out.measures += 1;
             m.line(&par[start_b..trimmed(end_g)]).width <= max_width
@@ -304,6 +317,13 @@ pub(crate) fn layout(text: &str, max_width: f32, max_height: f32, m: &mut impl M
     let mut out = Layout::default();
     wrap(text, max_width, m, &mut out);
     paginate(&mut out, max_height);
+    // UC-84 对活动布局按容量计费。只保留实际行和页，避免小标签各自
+    // 持有 Vec 增长策略预留的多行、多页容量。
+    #[cfg(feature = "story")]
+    if text.len() <= 512 && out.lines.len() <= 128 {
+        out.lines = out.lines.into_boxed_slice().into_vec();
+        out.pages = out.pages.into_boxed_slice().into_vec();
+    }
     out
 }
 
@@ -423,5 +443,56 @@ mod tests {
         assert_eq!(wide.locate(0), (0, 0));
         let vis = l.visible_lines(0, 4);
         assert_eq!(vis, [(0, usize::MAX, true), (1, 1, false)]);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn f3_trim_whole_graphemes_only() {
+        let text = "x\u{0600}   ";
+        for width in [0., 1., 100.] {
+            let result = layout(text, width, 1., &mut Cells);
+            let mut shown = String::new();
+            for line in result.lines {
+                shown.push_str(&text[line.range]);
+            }
+            assert_eq!(shown, "x\u{0600} ");
+        }
+    }
+
+    #[cfg(feature = "story")]
+    #[test]
+    fn f3_active_body_and_label_layouts_fit_64_kib() {
+        use crate::dialogue::shaping::Key;
+        let fixed = size_of::<Layout>() + size_of::<Key>() + 32;
+        // 正文与同组选项各 128 个单位、512 字节。每单位至多一行，
+        // 选项不分页，每个 SafeEnd 至少消耗一个源字节。
+        let bound = 256 * size_of::<Line>()
+            + 160 * size_of::<Page>()
+            + 1024 * size_of::<SafeEnd>()
+            + 33 * fixed
+            + 1024;
+        assert!(bound <= 64 * 1024);
+        let charge = |text: &str, height| {
+            let l = layout(text, 0., height, &mut Cells);
+            let units: usize = text
+                .split('\n')
+                .map(|p| grapheme_ends(p).len().max(1))
+                .sum();
+            assert_eq!(l.lines.len(), units);
+            assert!(l.lines.capacity() <= units);
+            assert!(l.pages.capacity() <= if height.is_infinite() { 1 } else { units });
+            assert!(l.lines.iter().map(|r| r.safe.capacity()).sum::<usize>() <= text.len());
+            l.heap_bytes() + fixed + text.len()
+        };
+        let cluster = "e\u{fe0f}";
+        let total =
+            charge(&cluster.repeat(128), 1.) + 32 * charge(&cluster.repeat(4), f32::INFINITY);
+        assert!(total <= bound);
+        charge(&("x".repeat(120) + &"\n".repeat(8)), 1.);
+        charge("x\n\nA\n", 1.);
     }
 }

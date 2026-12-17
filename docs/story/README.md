@@ -6,7 +6,9 @@
 
 [K3 接入架构，ADR-042 已接受](../decisions/ADR-042-k3-story-host.md) · [阅读与宿主协议](k3-integration.md) · [隔离验证与正式验收计划](k3-gates.md)
 
-**在窗口里阅读和改选。** 在仓库根目录运行 `cargo run --locked --release -p hello_window --features story --example dialogue -- --story`。正式会话使用与纯文字示例相同的 [fog.ron](../../crates/trellia-story/examples/fog.ron)。选择“留下点灯”，在渡口保存，先放出漂流瓶，再读档选择“举灯回信”。进度槽仅在当前进程中有效。省略 `--story` 仍打开固定短篇。K3.1 不接受外部章节路径，`--capture` 只用于固定短篇。
+**在窗口里阅读和改选。** 在仓库根目录运行 `cargo run --locked --release -p hello_window --features story --example dialogue -- --story`。正式会话使用与纯文字示例相同的 [fog.ron](../../crates/trellia-story/examples/fog.ron)。选择“留下点灯”，在渡口保存，先放出漂流瓶，再读档选择“举灯回信”。进度槽仅在当前进程中有效。省略剧情参数仍打开固定短篇，`--capture` 只用于固定短篇。
+
+**试读自己的章节。** 将上面命令末尾的 `--story` 替换为 `--story-file "我的章节.ron"`。每次启动都从头开始，窗口关闭后进度与已读记录消失。详见[运行方法与快捷键](../../examples/hello_window/README.md#试读本地章节)及 [ADR-043 的显示限额](../decisions/ADR-043-story-file.md#外部显示限额)。
 
 **先试读《雾里的回信》。** 在工作区根目录运行 `cargo run --locked -p trellia-story --example chapter`。默认沿第一条可用分支走到结局。要试读赶路路线，在命令后追加 `-- leave bottle`。这个[纯文字示例](../../crates/trellia-story/examples/chapter.rs)从 RON 构造只读章节，按稳定标识查询分支。可用接口见[章节库](../../crates/trellia-story/README.md)。
 
