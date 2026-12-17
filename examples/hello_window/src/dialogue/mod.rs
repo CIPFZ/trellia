@@ -7,7 +7,8 @@
 //! 背景是一个带计数器的可点击区域（游戏层，DrawList）；前景是说话人、正文、翻页提示、
 //! 选择按钮、历史和阅读设置（egui）。
 //!
-//! 不负责：剧情运行时、存档回溯、配音、角色动画、编辑器、通用 UI 框架和输入法编辑控件。
+//! 可选 story 模式接入 trellia-story（UC-83），提供进程内保存、恢复、回溯与跳过。
+//! 不负责文件存档、配音、角色动画、编辑器、通用 UI 框架和输入法编辑控件。
 
 mod font;
 mod layout;
@@ -15,6 +16,10 @@ mod reader;
 mod segment;
 mod shaping;
 mod story;
+#[cfg(feature = "story")]
+mod story_host;
+#[cfg(feature = "story")]
+pub use story_host::build_story_app;
 mod widget;
 
 #[cfg(test)]
@@ -115,6 +120,15 @@ impl Scene for FieldScene {
             .iter()
             .filter(|e| matches!(e, GameInputEvent::KeyPressed(_)))
             .count() as u32;
+        #[cfg(feature = "story")]
+        let keys = if let Some(m) = world.resources.get::<story_host::StoryMailbox>() {
+            if m.history || m.blocked() {
+                return;
+            }
+            if m.blocks_field_keys() { 0 } else { keys }
+        } else {
+            keys
+        };
         let field = world.resources.expect_mut::<Field>();
         field.keys += keys;
         for p in presses {
@@ -125,6 +139,8 @@ impl Scene for FieldScene {
         }
     }
     fn draw(&mut self, world: &mut World) {
+        #[cfg(feature = "story")]
+        let choosing = story_host::choosing(world);
         let field = *world.resources.expect::<Field>();
         let list = world.resources.expect_mut::<DrawList>();
         list.rect(
@@ -133,6 +149,11 @@ impl Scene for FieldScene {
             Color::from_hex(0x1B_2433),
         );
         list.rect(Layer::WORLD, COUNTER_RECT, Color::from_hex(0x2E_4A62));
+        // 正式选择按钮覆盖计数区域，保留底板和交互，避免按钮间露出半行字。
+        #[cfg(feature = "story")]
+        if choosing {
+            return;
+        }
         list.text_aligned(
             Layer::OVERLAY,
             Vec2::new(640.0, 200.0),
@@ -154,6 +175,7 @@ impl Scene for FieldScene {
 
 struct ReadingScene {
     freeze: bool,
+    block_updates: bool,
 }
 
 impl Scene for ReadingScene {
@@ -161,13 +183,31 @@ impl Scene for ReadingScene {
         "Reading"
     }
     fn blocks_update_below(&self) -> bool {
-        false
+        self.block_updates
     }
     fn freezes_simulation(&self) -> bool {
         self.freeze
     }
+    // 本示例的阅读层上方只允许模态场景。栈顶被替换不会触发本层恢复。
+    #[cfg(feature = "story")]
+    fn on_pause(&mut self, world: &mut World) {
+        story_host::cover(world, true)
+    }
+    #[cfg(feature = "story")]
+    fn on_resume(&mut self, world: &mut World) {
+        story_host::cover(world, false)
+    }
+    #[cfg(feature = "story")]
+    fn on_exit(&mut self, world: &mut World) {
+        story_host::exit(world)
+    }
     // 宿主：消费意图并交付下一等待点。每个外帧一次。
     fn update(&mut self, world: &mut World) {
+        #[cfg(feature = "story")]
+        if world.resources.contains::<story_host::StoryMailbox>() {
+            story_host::update(world);
+            return;
+        }
         let Some(mut mailbox) = world.resources.remove::<Mailbox>() else {
             return;
         };
@@ -208,6 +248,7 @@ pub fn build_app(config: DialogueConfig) -> App {
         .expect_mut::<SceneCommands>()
         .push(ReadingScene {
             freeze: config.freeze,
+            block_updates: false,
         });
     app
 }

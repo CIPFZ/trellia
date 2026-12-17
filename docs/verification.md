@@ -27,6 +27,10 @@ python3 -B scripts/verify.py full --base "$BASE"
 
 三平台的 `check`、`pr` 和 `full` 都会单独构建 `trellia-story` 的 Release 库。报告中的 `trellia-story-default` 核对默认成员、声明来源和反向依赖，并检查所有目标的正常、构建及开发依赖树。只允许工作区的 `serde` 和 `ron` 及其锁定的传递依赖。更新锁文件时需复核依赖树差异。此检查独立于门面功能组合。
 
+三平台还会独立构建门面默认、无默认、仅 egui、仅 devtools 各自关闭和开启 `story` 的八种 Release 配置，以及 `hello_window` 的两种配置。按 Cargo 实际产物编译旧消费者，并核对 `trellia::story` 可见性、窗口和调试依赖以及默认工作区的全部 Release 示例。只有门面可选依赖章节库，只有 `hello_window/story` 转发该功能。检查包括开发、构建、别名和平台条件声明。
+
+`dialogue-story-debug` 与 `dialogue-story-release` 对照启用功能后的示例库和 `dialogue` 目标，按 Cargo 产物、枚举与实际执行核对原测试和新增阅读、宿主用例，另验启用时的 Clippy 与文档。专项结果不计入默认工作区覆盖量。`check` 单独枚举两种模式的原调用。`pr` 和 `full` 复用默认工作区清单，基线已含此功能时再核对两端的专项清单。原生窗口、真实字体与性能报告仍需单独验证。
+
 ## 如何判断结果
 
 每轮创建 `target/verify/<run-id>/`。以本次退出码及新目录中的 `summary.json` 为准。报告包含两端身份、候选树、环境、命令、耗时、用例差异及日志相对路径。`check` 有未提交改动时树 ID 仅标识 HEAD。日志可能含本机路径，仅供本地排查。完成验收后可按 run-id 清理旧报告，`target/verify-base` 为可重建的基线构建缓存。

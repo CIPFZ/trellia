@@ -8,6 +8,7 @@ import re
 import sys
 
 from verify import Blocked, PY, require
+import verify_story
 from verify_cases import artifacts, executed, target_key
 
 
@@ -44,7 +45,7 @@ def check_examples(report, old, new):
 
 
 # ADR-041 独立章节库。构建前先查所有直接声明，包含不在本平台激活的边。
-STORY = "trellia-story"
+STORY = verify_story.STORY
 STORY_TREE = ("cargo", "tree", "--frozen", "-p", STORY, "--target", "all",
               "-e", "normal,build,dev", "--prefix", "none", "--format", "{p}")
 
@@ -56,9 +57,10 @@ def story_dependencies(meta):
     story = found[0]
     require(Path(story["manifest_path"]) == root/"crates"/STORY/"Cargo.toml"
             and story["id"] in meta["workspace_default_members"], "章节库位置或默认成员身份异常")
-    for p in meta["packages"]:
-        for dep in p["dependencies"]:
-            require(dep["name"] != STORY, f"{p['name']} 反向依赖 {STORY}")
+    # 独立章节声明可单独验证。完整工作区或任意入边都必须符合 ADR-042。
+    if "workspace_members" in meta or any(d["name"] == STORY
+                                           for p in meta["packages"] for d in p["dependencies"]):
+        verify_story.facade(root, meta["packages"])
     expected = {"serde": ["derive"], "ron": []}
     deps = story["dependencies"]
     require(len(deps) == len(expected) and {d["name"] for d in deps} == expected.keys(),
@@ -101,14 +103,9 @@ def story(report):
 
 def features(report):
     root = report.root
-    for package, mode in [("trellia-core", "default"), ("trellia-animation", "default"),
-                          *(("trellia", f) for f in ("default", "none", "egui", "devtools"))]:
-        with report.task(f"{package}-{mode}") as item:
+    for package in ("trellia-core", "trellia-animation"):
+        with report.task(f"{package}-default") as item:
             args = ["--frozen", "-p", package]
-            if mode != "default":
-                args += ["--no-default-features"]
-            if mode in ("egui", "devtools"):
-                args += ["--features", mode]
             report.run(root, "cargo", "build", "--release", *args)
             out, _ = report.run(root, "cargo", "tree", *args, "-e", "normal",
                                 "--prefix", "none", "--format", "{p}")
@@ -120,11 +117,6 @@ def features(report):
             elif package == "trellia-core":
                 require(not any(n.startswith("trellia") for n in names-{package})
                         and not names.intersection({"egui", "eframe", "rodio", "image"}), "core 依赖越界")
-            else:
-                for dep in ("trellia-egui", "eframe", "rodio"):
-                    require((dep in names) == (mode in ("default", "egui")), f"窗口依赖异常 {dep}")
-                require(("trellia-devtools" in names) == (mode in ("default", "devtools")),
-                        "调试工具功能异常")
 
 
 def documents(root, meta):

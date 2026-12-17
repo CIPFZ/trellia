@@ -49,7 +49,7 @@ ALLOWED = {
     "trellia-egui": (FRAMEWORK | COMMON | {"egui", "eframe", "rodio", "image", "env_logger", "anyhow"}, "R3"),
     "trellia-headless": (FRAMEWORK | COMMON | {"egui", "image", "env_logger", "anyhow"}, "R3"),
     # 门面：位于后端之上，允许依赖全部 trellia crate（ADR-002）
-    "trellia": (FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow"}, "ADR-002"),
+    "trellia": (FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow", STORY}, "ADR-002"),
 }
 # examples/* 下的示例：任意 trellia crate + 通用依赖 + egui / anyhow / env_logger（不允许 eframe / rodio / image）
 EXAMPLE_ALLOWED = ({"trellia", "trellia-animation"} | FRAMEWORK | BACKENDS | COMMON | {"egui", "anyhow", "env_logger"}, "ADR-002")

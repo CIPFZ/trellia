@@ -15,6 +15,7 @@ trellia-egui = { workspace = true, optional = true }
 trellia-gfx.workspace = true
 trellia-headless.workspace = true
 trellia-scene.workspace = true
+trellia-story = { workspace = true, optional = true }
 
 [features]
 default = ["egui", "devtools"]
@@ -22,6 +23,7 @@ default = ["egui", "devtools"]
 egui = ["dep:trellia-egui", "dep:anyhow"]
 ## 调试面板（DevtoolsPlugin）
 devtools = ["dep:trellia-devtools"]
+story = ["dep:trellia-story"]
 
 [lints]
 workspace = true

@@ -4,6 +4,8 @@
 //!
 //! Feature：`egui`（默认，egui 窗口后端）、`devtools`（默认，调试面板）。
 //!
+//! 可选的 `story` 功能仅导出单章叙事接口，默认关闭。对应 UC-80、UC-81、UC-82。
+//!
 //! 对应用例：UC-73、UC-74（游戏层通过统一入口组装 App 并在 headless 下测试）。
 //!
 //! 不负责：任何自身逻辑；所有功能来自被 re-export 的 crate。
@@ -27,6 +29,9 @@ pub use trellia_headless as headless;
 pub use trellia_scene as scene;
 /// egui 核心 crate（场景 `ui` 使用）。
 pub use trellia_scene::egui;
+/// 单章叙事运行时。对应 UC-80、UC-81、UC-82。
+#[cfg(feature = "story")]
+pub use trellia_story as story;
 
 use trellia_core::App;
 use trellia_headless::HeadlessRunner;

@@ -16,7 +16,9 @@ use super::font::{BODY_FAMILY, BodyFont, definitions};
 use super::layout::Layout;
 use super::reader::{Delivery, Intent, Phase, Prefs, Reader};
 use super::shaping::{self, Key as LayoutKey, LayoutCache, Style, line_job, truncated};
-use super::story::{Entry, Story};
+use super::story::Story;
+#[cfg(feature = "story")]
+use super::story_host::StoryMailbox;
 
 pub(super) const PANEL_ID: &str = "trellia-dialogue-panel";
 const HISTORY_CACHE_BYTES: usize = 256 * 1024;
@@ -81,6 +83,8 @@ pub(crate) enum Target {
     HistoryClose,
     /// 历史层其余区域：拦截但不做事。
     HistoryModal,
+    #[cfg(feature = "story")]
+    Story(story_ui::Tool),
     /// 重新开始。
     Restart,
 }
@@ -152,7 +156,7 @@ impl egui::Plugin for KeepFocus {
 #[derive(Default)]
 struct HistoryView {
     heights: Vec<f32>,
-    key: Option<(u32, u32, u32)>,
+    key: Option<(u32, u32, u32, u32)>,
     fix: Option<f32>,
     opened: bool,
 }
@@ -170,7 +174,12 @@ pub(crate) struct DialogueUi {
     history_cache: LayoutCache,
     key: Option<LayoutKey>,
     targets: Vec<(Target, Rect, LayerId)>,
-    sig: Option<(Rect, f32)>,
+    sig: Option<(Rect, f32, Geometry, u32)>,
+    #[cfg(feature = "story")]
+    ctrl: story_ui::Controls,
+    scroll: f32,
+    max_scroll: f32,
+    follow: Option<usize>,
     pressed: Option<(Target, u64)>,
     generation: u64,
     state_sig: (Phase, usize, u64, bool),
@@ -203,6 +212,11 @@ impl DialogueUi {
             key: None,
             targets: Vec::new(),
             sig: None,
+            #[cfg(feature = "story")]
+            ctrl: Default::default(),
+            scroll: 0.,
+            max_scroll: 0.,
+            follow: None,
             pressed: None,
             generation: 0,
             state_sig: (Phase::Idle, 0, 0, false),
@@ -237,6 +251,32 @@ impl DialogueUi {
             .map(|(_, r, _)| *r)
     }
 
+    fn blocked(&self) -> bool {
+        #[cfg(feature = "story")]
+        {
+            self.ctrl.blocked
+        }
+        #[cfg(not(feature = "story"))]
+        {
+            false
+        }
+    }
+    fn dynamic(&self) -> bool {
+        #[cfg(feature = "story")]
+        {
+            self.ctrl.live
+        }
+        #[cfg(not(feature = "story"))]
+        {
+            false
+        }
+    }
+    fn clear_hits(&mut self) {
+        self.pressed = None;
+        self.targets.clear();
+        self.generation += 1;
+    }
+
     fn body_style(&self) -> Style {
         Style {
             family: FontFamily::Name(BODY_FAMILY.into()),
@@ -261,9 +301,15 @@ impl DialogueUi {
         let sig = (
             r.phase(),
             r.page(),
-            r.choices().map_or(0, |c| c.visit) ^ (r.line().map_or(0, |l| l.visit) << 32),
+            r.choice_visit()
+                .or_else(|| r.line().map(|l| l.visit))
+                .unwrap_or_default(),
             r.history_open(),
         );
+        // 模态切换时本遍旧矩形一律失效，不能让同帧的新按下绑定到旧按钮。
+        if self.dynamic() && sig.3 != self.state_sig.3 {
+            self.clear_hits();
+        }
         if sig != self.state_sig {
             self.state_sig = sig;
             self.generation += 1;
@@ -341,8 +387,9 @@ pub(crate) fn dialogue_ui(world: &mut World, ctx: &egui::Context) {
     world.resources.insert(ui);
 }
 
-fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &World, ctx: &egui::Context) {
+fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui::Context) {
     ui.stats.passes += 1;
+
     let body_family = FontFamily::Name(BODY_FAMILY.into());
     if !ui.fonts_ready || !ctx.fonts(|f| f.families().contains(&body_family)) {
         if !ui.fonts_ready {
@@ -365,30 +412,44 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &World, ctx: &egui::Co
     let label_h = shaping::EguiMeasure::new(ctx, &label).line_height();
     let pitch = shaping::EguiMeasure::new(ctx, &body).pitch();
     let geo = geometry(&viewport, ppp, ui.settings.width, label_h, pitch);
-    let sig = (ctx.content_rect(), ppp);
+    let sig = (ctx.content_rect(), ppp, geo, ui.fonts_gen);
     let stable = ui.sig == Some(sig);
+    if !stable {
+        ui.follow = None;
+    }
     let fonts_gen = ui.fonts_gen;
     let (tw, th) = (geo.text.width(), geo.text.height());
     let key_of = |text: &str| LayoutKey::new(text, &body, tw, th, ppp, fonts_gen);
     let build = |text: &str| shaping::build(ctx, &body, text, tw, th);
 
+    let strict = ui.dynamic();
     // 1. 本外帧首次就绪：处理隐藏中断、同步时钟、应用交付。
     let frame = ctx.cumulative_frame_nr();
-    let first = ui.consumed_frame != Some(frame);
+    let first = !ui.blocked() && ui.consumed_frame != Some(frame);
     let now = duration_of(ctx.input(|i| i.time));
     if first {
         ui.consumed_frame = Some(frame);
         ui.stats.frames += 1;
+        #[cfg(feature = "story")]
+        if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
+            if m.blocked() {
+                return;
+            }
+            story_ui::receive(ui, m, now, &key_of, &build);
+        }
         // 隐藏恢复先重设基准，再把时钟推进到本帧：新交付的对白从本帧起计时。
-        if world
-            .resources
-            .get::<SimulationControl>()
-            .is_some_and(SimulationControl::clock_reset_applied)
+        if !strict
+            && world
+                .resources
+                .get::<SimulationControl>()
+                .is_some_and(SimulationControl::clock_reset_applied)
         {
             ui.reader.interrupt(now);
             ui.stats.interrupts += 1;
         }
-        ui.reader.sync(now);
+        if !strict {
+            ui.reader.sync(now);
+        }
         for delivery in std::mem::take(&mut mailbox.deliveries) {
             let new_line = matches!(delivery, Delivery::Line(_));
             let cache = &mut ui.cache;
@@ -396,7 +457,7 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &World, ctx: &egui::Co
             ui.reader.deliver(delivery, |text| {
                 let k = key_of(text);
                 key = Some(k);
-                cache.get(k, || build(text))
+                cache.for_text(k, text, strict, || build(text))
             });
             if key.is_some() {
                 ui.key = key;
@@ -410,10 +471,10 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &World, ctx: &egui::Co
         }
     }
     // 2. 宽度、字号、缩放或字体变化：以已显示的完整字素重新定位。
-    if let Some(text) = ui.reader.line().map(|l| l.text.clone()) {
+    if let Some(text) = ui.reader.text() {
         let key = key_of(&text);
         if ui.key != Some(key) {
-            let layout = ui.cache.get(key, || build(&text));
+            let layout = ui.cache.for_text(key, &text, strict, || build(&text));
             ui.reader.relayout(layout);
             ui.key = Some(key);
             ui.trunc = None;
@@ -424,23 +485,51 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &World, ctx: &egui::Co
     if first {
         handle_input(ui, mailbox, ctx, stable, now);
         ui.reader.tick(now);
+        #[cfg(feature = "story")]
+        if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
+            story_ui::submit(ui, m, now);
+        }
         ui.bump_generation();
     }
 
     // 4. 绘制并记录本遍的交互目标。
     ui.targets.clear();
     draw_panel(ui, ctx, &geo, &body, &label);
-    let show_choices = ui.reader.choices().is_some()
+    let show_choices = ui.reader.choice_visit().is_some()
         && matches!(ui.reader.phase(), Phase::Choice | Phase::Pending)
         && !ui.reader.history_open();
     draw_choices(ui, ctx, &geo, &label, ppp, show_choices);
-    let entries = world
-        .resources
-        .get::<Story>()
-        .map_or(&[][..], Story::history);
-    draw_history(ui, ctx, &geo, &body, &label, entries, ppp);
-    draw_settings(ui, ctx);
+    #[cfg(feature = "story")]
+    let display = ui.ctrl.display.clone();
+    let mut entries = Vec::new();
+    if ui.reader.history_open() {
+        if let Some(s) = world.resources.get::<Story>() {
+            entries.extend(
+                s.history()
+                    .iter()
+                    .map(|e| (e.speaker.unwrap_or("·"), e.text.as_str())),
+            );
+        }
+        #[cfg(feature = "story")]
+        if let Some(d) = &display {
+            entries = story_ui::entries(d, ui.ctrl.review);
+        }
+    }
+    #[cfg(feature = "story")]
+    if let Some(m) = world.resources.get::<StoryMailbox>() {
+        story_ui::tools(ui, ctx, &geo, &label, m);
+    }
+    draw_history(ui, ctx, &geo, &body, &label, &entries, ppp);
+    draw_settings(ui, ctx, first);
+    #[cfg(feature = "story")]
+    if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
+        m.history = ui.reader.history_open();
+    }
     ui.sig = Some(sig);
+    if ui.blocked() {
+        ui.targets.clear();
+        return;
+    }
 
     // 5. 交出意图，并为仍需推进的工作申请最早期限。只追加请求，不取消其他所有者的请求。
     mailbox.intents.extend(ui.reader.take_intents());
@@ -478,6 +567,13 @@ fn handle_input(
     if !stable && ui.pressed.take().is_some() {
         ui.stats.cancelled += 1;
     }
+    #[cfg(feature = "story")]
+    let events = if ui.dynamic() {
+        std::mem::take(&mut ui.ctrl.events)
+    } else {
+        ctx.input(|i| i.events.clone())
+    };
+    #[cfg(not(feature = "story"))]
     let events = ctx.input(|i| i.events.clone());
     for event in events {
         // egui 在失焦时清空按键状态并据此改写 repeat，恢复后仍按住的键会被当作新按下。
@@ -509,6 +605,10 @@ fn handle_input(
             }
             _ => {}
         }
+        #[cfg(feature = "story")]
+        if ui.dynamic() && story_ui::consume(ui, &event, keyboard) {
+            continue;
+        }
         match event {
             egui::Event::Key {
                 repeat: true,
@@ -529,6 +629,21 @@ fn handle_input(
                 Key::H => ui.reader.open_history(),
                 _ => {}
             },
+            egui::Event::MouseWheel { delta, .. }
+                if ui.max_scroll > 0.
+                    && ui.reader.phase() == Phase::Choice
+                    && !ui.reader.history_open()
+                    && ctx.input(|i| {
+                        i.pointer.hover_pos().is_some_and(|p| {
+                            ui.targets.iter().any(|(t, r, _)| {
+                                matches!(t, Target::Choice { .. }) && r.contains(p)
+                            })
+                        })
+                    }) =>
+            {
+                ui.scroll = (ui.scroll - delta.y).clamp(0., ui.max_scroll);
+                ui.clear_hits();
+            }
             egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -574,20 +689,40 @@ fn handle_input(
 }
 
 fn activate(ui: &mut DialogueUi, mailbox: &mut Mailbox, target: Target, now: Duration) {
+    #[cfg(feature = "story")]
+    if ui.dynamic()
+        && ui.reader.phase() == Phase::Pending
+        && !matches!(target, Target::Story(story_ui::Tool::Skip))
+    {
+        return;
+    }
     match target {
+        #[cfg(feature = "story")]
+        Target::Story(tool) => story_ui::activate(ui, tool),
         // 等待选择时点对话框正文不代选焦点项，只有点选项或键盘确认才选择。
         Target::Body if ui.reader.phase() == Phase::Choice => ui.reader.counts.ignored += 1,
         Target::Body => ui.reader.confirm(),
         Target::Choice { visit, index } => {
-            if ui.reader.choices().is_some_and(|c| c.visit == visit) {
+            if ui.reader.choice_visit() == Some(visit) {
                 ui.reader.select(index);
             }
         }
-        Target::HistoryOpen => ui.reader.open_history(),
+        Target::HistoryOpen => {
+            #[cfg(feature = "story")]
+            {
+                ui.ctrl.review = false;
+            }
+            ui.reader.open_history();
+        }
         Target::HistoryClose => ui.reader.close_history(now),
         Target::HistoryModal => {}
         Target::Restart => {
             if ui.reader.phase() == Phase::Ended {
+                #[cfg(feature = "story")]
+                if ui.dynamic() {
+                    story_ui::activate(ui, story_ui::Tool::Restart);
+                    return;
+                }
                 mailbox.restart = true;
             }
         }
@@ -627,11 +762,14 @@ fn paint_line(
 fn area<R>(
     ctx: &egui::Context,
     name: &str,
+    interactive: bool,
     order: Order,
     rect: Rect,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (LayerId, R) {
     let out = egui::Area::new(Id::new(name))
+        .enabled(interactive)
+        .interactable(interactive)
         .order(order)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -679,27 +817,30 @@ fn draw_panel(
     let (layer, targets) = area(
         ctx,
         "trellia-dialogue-panel-area",
+        !ui.blocked(),
         Order::Middle,
         geo.panel,
         |a| {
             let painter = a.painter().clone();
             let resp = a.interact(geo.panel, panel_id, Sense::click());
-            let spoken = ui.reader.line().map(|l| l.text.clone()).unwrap_or_default();
+            let spoken = ui.reader.text().unwrap_or_default();
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &spoken));
             // 键盘归属由宿主策略决定；其他控件（设置、编辑框）持有焦点时都不抢。
             let nobody = a.memory(|m| m.focused().is_none());
             let history = ui.reader.history_open();
-            let keep = match ui.keyboard {
-                KeyboardPolicy::Exclusive => true,
-                KeyboardPolicy::Shared => history,
-            };
+            let keep = !ui.blocked()
+                && match ui.keyboard {
+                    KeyboardPolicy::Exclusive => true,
+                    KeyboardPolicy::Shared => history,
+                };
             a.ctx().plugin_or_default::<KeepFocus>().lock().claim = keep;
-            let claim = match ui.keyboard {
-                // 首帧、点了背景之后收回键盘：阅读期间回车、空格总归对话框。
-                KeyboardPolicy::Exclusive => ui.want_focus || nobody,
-                // 非阻塞对白只在模态历史期间临时持有，返回后交还给游戏。
-                KeyboardPolicy::Shared => history && (ui.want_focus || nobody),
-            };
+            let claim = !ui.blocked()
+                && match ui.keyboard {
+                    // 首帧、点了背景之后收回键盘：阅读期间回车、空格总归对话框。
+                    KeyboardPolicy::Exclusive => ui.want_focus || nobody,
+                    // 非阻塞对白只在模态历史期间临时持有，返回后交还给游戏。
+                    KeyboardPolicy::Shared => history && (ui.want_focus || nobody),
+                };
             ui.want_focus = false;
             if claim {
                 resp.request_focus();
@@ -722,7 +863,7 @@ fn draw_panel(
                 ),
                 StrokeKind::Inside,
             );
-            let speaker = ui.reader.line().map_or("", |l| l.speaker.unwrap_or("旁白"));
+            let speaker = ui.reader.speaker();
             painter.text(
                 Pos2::new(geo.panel.left() + geo.pad, geo.panel.top() + geo.pad),
                 Align2::LEFT_TOP,
@@ -732,7 +873,7 @@ fn draw_panel(
             );
             // 正文：整段成排后按可见范围绘制，逐字只改变截断位置。
             let layout: Arc<Layout> = ui.reader.layout().clone();
-            if let Some(text) = ui.reader.line().map(|l| l.text.clone()) {
+            if let Some(text) = ui.reader.text() {
                 let mut y = geo.text.top();
                 for (idx, glyphs, whole) in
                     layout.visible_lines(ui.reader.page(), ui.reader.shown())
@@ -810,51 +951,69 @@ fn draw_choices(
     let inner = (width - 2.0 * geo.pad - 12.0).max(20.0);
     // 长选项换行变高，不用省略号。
     let mut boxes = Vec::new();
-    let choices = ui.reader.choices().cloned().filter(|_| show);
-    if let Some(choices) = &choices {
-        for option in &choices.options {
-            let key = LayoutKey::new(
-                option.label,
-                &style,
-                inner,
-                f32::INFINITY,
-                ppp,
-                ui.fonts_gen,
-            );
-            let layout = ui.cache.get(key, || {
-                shaping::build(ctx, &style, option.label, inner, f32::INFINITY)
+    let strict = ui.dynamic();
+    if show {
+        for option in ui.reader.options() {
+            let key = LayoutKey::new(option.1, &style, inner, f32::INFINITY, ppp, ui.fonts_gen);
+            let layout = ui.cache.for_text(key, option.1, strict, || {
+                shaping::build(ctx, &style, option.1, inner, f32::INFINITY)
             });
             let h: f32 = layout.lines.iter().map(|l| l.pitch).sum::<f32>() + geo.pad;
-            boxes.push((option.clone(), layout, h));
+            boxes.push((option, layout, h));
         }
     }
     let gap = (geo.pad * 0.6).max(4.0);
     let total: f32 =
         boxes.iter().map(|b| b.2).sum::<f32>() + gap * boxes.len().saturating_sub(1) as f32;
-    let room = (geo.panel.top() - geo.visible.top() - 2.0 * gap).max(0.0);
-    let top = geo.visible.top() + gap + ((room - total) / 2.0).max(0.0);
+    let start = geo.visible.top() + if strict { geo.label * 2. + 18. } else { 0. };
+    let mut room = (geo.panel.top() - start - 2.0 * gap).max(0.0);
+    // 小窗口里把选项层扩展到页脚上方，保留工具栏、历史与全文回看。
+    // 单个选项过高或选项太多时，仍由同一个可滚动视口显示。
+    if strict && room < geo.label * 1.5 + geo.pad {
+        let footer = geo.panel.bottom() - geo.pad - geo.label - 8.;
+        room = (footer - start - 2. * gap).max(room);
+    }
+    let top = start + gap + ((room - total) / 2.0).max(0.0);
     let left = geo.visible.center().x - width / 2.0;
+    ui.max_scroll = (total - room).max(0.);
+    let focus = ui.reader.focus();
+    if ui.follow != Some(focus) && focus < boxes.len() {
+        let y = boxes[..focus].iter().map(|b| b.2 + gap).sum::<f32>();
+        if y < ui.scroll || y + boxes[focus].2 > ui.scroll + room {
+            ui.scroll = y.min((y + boxes[focus].2 - room).max(0.));
+        }
+        ui.follow = Some(focus);
+    }
+    // 打开历史或回看只隐藏选项，不丢掉进入模态层前的滚动位置。
+    if show {
+        ui.scroll = ui.scroll.clamp(0., ui.max_scroll);
+    }
     let size = if boxes.is_empty() {
         EVec2::ZERO
     } else {
-        EVec2::new(width, total)
+        EVec2::new(width, total.min(room))
     };
     let bounds = Rect::from_min_size(Pos2::new(left, top), size);
     let pending = ui.reader.phase() == Phase::Pending;
-    let focus = ui.reader.focus();
-    let visit = choices.as_ref().map_or(0, |c| c.visit);
+    let visit = ui.reader.choice_visit().unwrap_or_default();
     let (layer, targets) = area(
         ctx,
         "trellia-dialogue-choices",
+        !ui.blocked(),
         Order::Foreground,
         bounds,
         |a| {
             let painter = a.painter().clone();
             let mut targets = Vec::new();
-            let mut y = top;
+            let painter = painter.with_clip_rect(bounds);
+            let mut y = top - ui.scroll;
             for (i, (option, layout, h)) in boxes.iter().enumerate() {
                 let rect = Rect::from_min_size(Pos2::new(left, y), EVec2::new(width, *h));
                 y += h + gap;
+                let active = rect.intersect(bounds);
+                if !active.is_positive() {
+                    continue;
+                }
                 let focused = focus == i;
                 painter.rect(
                     rect,
@@ -879,7 +1038,7 @@ fn draw_choices(
                     .lines
                     .iter()
                     .map(|l| {
-                        let piece = &option.label[l.range.clone()];
+                        let piece = &option.1[l.range.clone()];
                         let g = a.fonts_mut(|f| f.layout_job(line_job(piece, &style)));
                         (g, l.pitch)
                     })
@@ -915,11 +1074,10 @@ fn draw_choices(
                     );
                     ly += pitch;
                 }
-                let id = Id::new(("trellia-dialogue-choice", visit, option.id));
-                a.interact(rect, id, Sense::CLICK).widget_info(|| {
-                    WidgetInfo::labeled(WidgetType::Button, !pending, option.label)
-                });
-                targets.push((Target::Choice { visit, index: i }, rect));
+                let id = Id::new(("trellia-dialogue-choice", visit, option.0));
+                a.interact(active, id, Sense::CLICK)
+                    .widget_info(|| WidgetInfo::labeled(WidgetType::Button, !pending, option.1));
+                targets.push((Target::Choice { visit, index: i }, active));
             }
             targets
         },
@@ -934,15 +1092,19 @@ fn draw_history(
     geo: &Geometry,
     body: &Style,
     label: &Style,
-    entries: &[Entry],
+    entries: &[(&str, &str)],
     ppp: f32,
 ) {
+    let enabled = !ui.blocked();
     if !ui.reader.history_open() {
-        ui.history.opened = false;
+        if ui.history.opened {
+            ui.history = HistoryView::default();
+        }
         let empty = Rect::from_min_size(geo.visible.min, EVec2::ZERO);
         let _ = area(
             ctx,
             "trellia-dialogue-history",
+            enabled,
             Order::Foreground,
             empty,
             |_| (),
@@ -952,12 +1114,16 @@ fn draw_history(
     let rect = geo.visible.shrink(geo.pad);
     let label_font = FontId::new(label.size, label.family.clone());
     let fonts_gen = ui.fonts_gen;
+    let strict = ui.dynamic();
+    #[cfg(feature = "story")]
+    let ctrl = &ui.ctrl;
     let history = &mut ui.history;
     let cache = &mut ui.history_cache;
     let stats = &mut ui.stats;
     let (layer, targets) = area(
         ctx,
         "trellia-dialogue-history",
+        enabled,
         Order::Foreground,
         rect,
         |a| {
@@ -991,10 +1157,13 @@ fn draw_history(
                 Sense::CLICK,
             )
             .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "返回"));
+            let title = format!("历史（{} 条）", entries.len());
+            #[cfg(feature = "story")]
+            let title = ctrl.review_title().unwrap_or(title);
             painter.text(
                 Pos2::new(rect.left() + geo.pad, rect.top() + geo.pad),
                 Align2::LEFT_TOP,
-                format!("历史（{} 条）", entries.len()),
+                title,
                 label_font.clone(),
                 Color32::from_rgb(255, 210, 120),
             );
@@ -1002,16 +1171,24 @@ fn draw_history(
                 Pos2::new(rect.left() + geo.pad, crect.bottom() + geo.pad),
                 Pos2::new(rect.right() - geo.pad, rect.bottom() - geo.pad),
             );
+            let actions = vec![(Target::HistoryModal, rect), (Target::HistoryClose, crect)];
+            #[cfg(feature = "story")]
+            let (list, actions) = story_ui::back_buttons(ctrl, a, list, actions, &label_font);
             let width = (list.width() - 16.0).max(40.0);
             let name_h = label.size * 1.3;
             let gap = geo.pad * 0.6;
-            let key = (width.to_bits(), body.size.to_bits(), fonts_gen);
+            let key = (
+                width.to_bits(),
+                body.size.to_bits(),
+                fonts_gen,
+                ppp.to_bits(),
+            );
             if history.key != Some(key) {
                 history.key = Some(key);
                 history.heights.clear();
             }
-            let estimate = |e: &Entry| {
-                let n = super::segment::grapheme_ends(&e.text).len() as f32;
+            let estimate = |e: &(&str, &str)| {
+                let n = super::segment::grapheme_ends(e.1).len() as f32;
                 name_h + (n * body.size / width).ceil().max(1.0) * body.size * body.spacing + gap
             };
             let known = history.heights.len().min(entries.len());
@@ -1048,9 +1225,9 @@ fn draw_history(
                         break;
                     }
                     // 只排视口及相邻预留区；远处保持估算高度。
-                    let k = LayoutKey::new(&e.text, body, width, f32::INFINITY, ppp, fonts_gen);
-                    let layout = cache.get(k, || {
-                        shaping::build(s.ctx(), body, &e.text, width, f32::INFINITY)
+                    let k = LayoutKey::new(e.1, body, width, f32::INFINITY, ppp, fonts_gen);
+                    let layout = cache.for_text(k, e.1, strict, || {
+                        shaping::build(s.ctx(), body, e.1, width, f32::INFINITY)
                     });
                     laid += 1;
                     let real = name_h + layout.lines.iter().map(|l| l.pitch).sum::<f32>() + gap;
@@ -1064,13 +1241,13 @@ fn draw_history(
                     p.text(
                         base,
                         Align2::LEFT_TOP,
-                        e.speaker.unwrap_or("·"),
+                        e.0,
                         label_font.clone(),
                         Color32::from_rgb(200, 180, 120),
                     );
                     let mut y = base.y + name_h;
                     for l in &layout.lines {
-                        let piece = &e.text[l.range.clone()];
+                        let piece = &e.1[l.range.clone()];
                         let g = s.ctx().fonts_mut(|f| f.layout_job(line_job(piece, body)));
                         p.galley(Pos2::new(base.x, y), g, Color32::WHITE);
                         y += l.pitch;
@@ -1085,7 +1262,7 @@ fn draw_history(
             if f32::abs(shift) > 0.5 {
                 history.fix = Some(out.state.offset.y + shift);
             }
-            vec![(Target::HistoryModal, rect), (Target::HistoryClose, crect)]
+            actions
         },
     );
     // 历史是模态层：其下的对话框与选项目标暂不可用。
@@ -1094,14 +1271,16 @@ fn draw_history(
         .extend(targets.into_iter().map(|(t, r)| (t, r, layer)));
 }
 
-fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context) {
+fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context, first: bool) {
     let mut s = ui.settings;
     let mut toggle_history = false;
     egui::Window::new("阅读设置")
+        .enabled(!ui.blocked())
+        .interactable(!ui.blocked())
         .id(Id::new("trellia-dialogue-settings"))
         .default_pos(Pos2::new(12.0, 12.0))
         .collapsible(true)
-        .default_open(s.panel)
+        .default_open(s.panel && !ui.dynamic())
         .resizable(false)
         .show(ctx, |w| {
             w.add(egui::Slider::new(&mut s.width, 0.4..=1.0).text("对话框宽度"));
@@ -1133,14 +1312,24 @@ fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context) {
                 st.repaint_now, st.repaint_after, st.frames
             ));
         });
+    if ui.dynamic() && (!first || ui.reader.phase() == Phase::Pending || ui.reader.history_open()) {
+        return;
+    }
     if s.prefs != ui.settings.prefs {
         ui.reader.set_prefs(s.prefs);
     }
     ui.settings = s;
     if toggle_history {
+        if ui.dynamic() {
+            ctx.request_repaint();
+        }
         if ui.reader.history_open() {
             ui.reader.close_history(duration_of(ctx.input(|i| i.time)));
         } else {
+            #[cfg(feature = "story")]
+            {
+                ui.ctrl.review = false;
+            }
             ui.reader.open_history();
             // 历史是模态层：取回键盘以便 Esc 返回（按钮本身会拿走焦点）。
             ui.want_focus = true;
@@ -1148,3 +1337,7 @@ fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context) {
         ui.bump_generation();
     }
 }
+
+#[cfg(feature = "story")]
+#[path = "story_ui.rs"]
+pub(in crate::dialogue) mod story_ui;

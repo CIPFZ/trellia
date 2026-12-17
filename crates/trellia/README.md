@@ -2,6 +2,8 @@
 
 统一导出各模块，提供 prelude、窗口和无窗口运行入口。
 
+可选功能 `story` 导出 `trellia::story`，默认关闭。章节、会话和快照请从该路径导入。
+
 ```rust,no_run
 use trellia::prelude::*;
 

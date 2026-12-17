@@ -2,7 +2,7 @@
 //!
 //! 从 UTF-8 RON 字节校验声明，预先构建有界可达状态和转移。
 //! 会话按票据执行推进、选择、已读快进和回溯。快照只处理字节。
-//! 宿主负责已读资料、存档发布、画面和声音。
+//! UC-83 按稳定顺序提供完整的字体预检语料。宿主负责已读资料、存档发布、画面和声音。
 #![forbid(unsafe_code)]
 
 mod depth;
@@ -45,6 +45,27 @@ pub struct Chapter {
     snapshot_base: usize,
 }
 impl Chapter {
+    /// 按节点 ID 升序枚举所有声明的非空说话人、正文和有序选项标签。对应 UC-83。
+    pub fn display_texts(&self) -> impl Iterator<Item = &str> + '_ {
+        self.source.nodes.iter().flat_map(|(_, node)| {
+            let speaker_and_text = match node {
+                Node::Line { speaker, text, .. } => [
+                    (!speaker.is_empty()).then_some(speaker.as_str()),
+                    Some(text.as_str()),
+                ],
+                _ => [None, None],
+            };
+            let options = match node {
+                Node::Choice { options, .. } => options.as_slice(),
+                _ => &[],
+            };
+            speaker_and_text
+                .into_iter()
+                .flatten()
+                .chain(options.iter().map(|o| o.label.as_str()))
+        })
+    }
+
     /// 解析并校验一个完整章节，保留通过验证的声明和转移。对应 UC-80、UC-82。
     ///
     /// # Errors

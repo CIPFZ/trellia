@@ -16,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
           ("harbor", End),
         ])"#;
     let chapter = Chapter::from_ron(bytes)?;
+    assert_eq!(chapter.display_texts().collect::<Vec<_>>(), ["Wait", "Board"]);
     let desk = chapter.entry();
     assert_eq!(desk.choose("again").unwrap().node(), "desk");
     assert!(desk.choose("leave").unwrap().is_end());
@@ -32,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-从文件读取章节时，宿主可在 256 KiB 上限之外多读一字节以检测超长输入。加载后可释放输入缓冲。Point 借用章节，选择和推进均返回新的只读视图。选择点保留上句正文，只有对白点提供进入提示。
+从文件读取章节时，宿主可在 256 KiB 上限之外多读一字节以检测超长输入。加载后可释放输入缓冲。`display_texts()` 按节点 ID 升序借出全章语料，供宿主预检字体。Point 借用章节，选择和推进均返回新的只读视图。选择点保留上句正文，只有对白点提供进入提示。
 
 按 Diagnostic::code 分类，解析错误可查从 1 开始的行列。静态错误定位到章节、节点或字段。可达性错误给出源等待点和动作，入口失败时动作名为 start。
 
