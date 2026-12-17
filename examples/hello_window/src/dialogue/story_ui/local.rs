@@ -33,7 +33,12 @@ pub(super) fn receive(ui: &mut DialogueUi, m: &StoryMailbox, now: Duration) -> b
 }
 
 pub(super) fn key(ui: &mut DialogueUi, key: Key) -> bool {
-    if ui.ctrl.storage.is_some_and(|a| a != LocalAction::Save) {
+    // 保存仍可与阅读同帧提交、可被读档取代，不能再叠加历史层。
+    if ui
+        .ctrl
+        .storage
+        .is_some_and(|a| a != LocalAction::Save || key == Key::H)
+    {
         return true;
     }
     if !ui.ctrl.modal() {

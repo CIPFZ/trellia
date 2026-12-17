@@ -167,3 +167,60 @@ fn p_local_new_epoch_cancels_old_press_and_requires_fresh_confirm() {
     assert_eq!(request(&mut run), Some(LocalAction::Confirm));
     assert_eq!(ui(&run).reader.text().as_deref(), Some("welcome"));
 }
+
+#[test]
+fn p_local_storage_and_overlay_share_only_one_modal() {
+    for key in [Key::S, Key::L] {
+        for target in [
+            None,
+            Some(Target::HistoryOpen),
+            Some(Target::Story(Tool::Review)),
+            Some(Target::Story(Tool::Settings)),
+        ] {
+            for first in [true, false] {
+                let mut run = launch(KeyboardPolicy::Exclusive);
+                let overlay = if let Some(t) = target {
+                    let p = ui(&run).target_rect(t).unwrap().center();
+                    vec![Event::PointerMoved(p), click(p, true), click(p, false)]
+                } else {
+                    tap(Key::H)
+                };
+                let events = if first {
+                    [tap(key), overlay]
+                } else {
+                    [overlay, tap(key)]
+                };
+                frame(&mut run, events.concat());
+                if !first {
+                    assert_eq!(request(&mut run), None);
+                    if target == Some(Target::Story(Tool::Settings)) {
+                        assert!(ui(&run).ctrl.preferences);
+                    } else {
+                        assert!(ui(&run).reader.history_open());
+                    }
+                    continue;
+                }
+                let action = if key == Key::S {
+                    LocalAction::Save
+                } else {
+                    LocalAction::List
+                };
+                assert_eq!(request(&mut run), Some(action));
+                assert!(!ui(&run).reader.history_open() && !ui(&run).ctrl.preferences);
+                update(&mut run, LocalPhase::Busy);
+                frame(&mut run, tap(Key::Escape));
+                assert_eq!(request(&mut run), None);
+                frame(&mut run, vec![]);
+                if target.is_none() {
+                    frame(&mut run, tap(Key::Escape));
+                } else {
+                    press(&mut run, Tool::Cancel);
+                }
+                assert_eq!(request(&mut run), Some(LocalAction::Cancel));
+                update(&mut run, LocalPhase::Idle);
+                frame(&mut run, tap(Key::H));
+                assert!(!ui(&run).reader.history_open());
+            }
+        }
+    }
+}

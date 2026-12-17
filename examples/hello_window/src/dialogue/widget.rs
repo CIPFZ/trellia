@@ -740,6 +740,16 @@ fn handle_input(
 }
 
 fn activate(ui: &mut DialogueUi, mailbox: &mut Mailbox, target: Target, now: Duration) {
+    // 存取已排队时不能再打开其他模态层，避免它们截走忙态的取消操作。
+    #[cfg(feature = "story")]
+    if ui.ctrl.storage.is_some()
+        && matches!(
+            target,
+            Target::HistoryOpen | Target::Story(story_ui::Tool::Review | story_ui::Tool::Settings)
+        )
+    {
+        return;
+    }
     #[cfg(feature = "story")]
     if ui.dynamic()
         && ui.reader.phase() == Phase::Pending
