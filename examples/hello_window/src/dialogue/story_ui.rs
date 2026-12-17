@@ -1,4 +1,4 @@
-//! UC-83 会话与阅读控件的单次交接。阅读器只保存展示和待确认凭据。
+//! UC-83、UC-84 会话与阅读控件的单次交接。阅读器只保存展示和待确认凭据。
 use super::*;
 use crate::dialogue::{
     reader::StoryPage,
@@ -24,7 +24,7 @@ pub(in crate::dialogue) fn project(view: View<'_>) -> Display {
     let page = Arc::new(StoryPage {
         visit: view.visit(),
         text: p.text().map(Arc::from),
-        speaker: p.speaker().map(Arc::from),
+        speaker: p.speaker().filter(|s| !s.is_empty()).map(Arc::from),
         ending: p.is_end().then(|| p.node().to_owned()),
         choices: p
             .options()
@@ -47,7 +47,7 @@ pub(in crate::dialogue) fn project(view: View<'_>) -> Display {
             } else {
                 let t = e.from.text().unwrap_or_default();
                 (
-                    Arc::from(e.from.speaker().unwrap_or("旁白")),
+                    Arc::from(e.from.speaker().filter(|s| !s.is_empty()).unwrap_or("旁白")),
                     Arc::clone(strings.entry(t).or_insert_with(|| Arc::from(t))),
                 )
             }
@@ -56,7 +56,10 @@ pub(in crate::dialogue) fn project(view: View<'_>) -> Display {
     if p.advance().is_some()
         && let Some(text) = &page.text
     {
-        rows.push((Arc::from(p.speaker().unwrap_or("旁白")), text.clone()));
+        rows.push((
+            Arc::from(p.speaker().filter(|s| !s.is_empty()).unwrap_or("旁白")),
+            text.clone(),
+        ));
     }
     Display {
         page,
@@ -96,12 +99,15 @@ pub(in crate::dialogue) enum Tool {
     Restore,
     Skip,
     Review,
+    Settings,
     Back(usize),
     Restart,
 }
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) external: bool,
+    pub(super) preferences: bool,
     pub(super) live: bool,
     pub(super) display: Option<Arc<Display>>,
     pub(super) blocked: bool,
@@ -124,6 +130,9 @@ impl Controls {
         if !self.review {
             return None;
         }
+        if self.external {
+            return Some("回看".into());
+        }
         let (id, revision) = self.display.as_ref()?.source.as_ref()?;
         Some(format!("回看 · {id} · {revision}"))
     }
@@ -137,6 +146,7 @@ pub(in crate::dialogue) fn capture(world: &mut World, ctx: &egui::Context) {
     let Some(m) = world.resources.get::<StoryMailbox>() else {
         return;
     };
+    let external = m.external;
     let run = m.skip();
     let blocked = m.blocked() || !ctx.input(|i| i.focused);
     let reset = world
@@ -147,6 +157,7 @@ pub(in crate::dialogue) fn capture(world: &mut World, ctx: &egui::Context) {
         return;
     };
     ui.ctrl.live = true;
+    ui.ctrl.external = external;
     let events = ctx.input(|i| i.events.clone());
     ui.ctrl.ignore_keys =
         ui.ctrl.composing || events.iter().any(|e| matches!(e, egui::Event::Ime(_)));
@@ -265,7 +276,11 @@ pub(super) fn receive(
             display, rebound, ..
         } => (display, rebound),
         Reply::Reject(message) => {
-            ui.ctrl.message = message;
+            ui.ctrl.message = if ui.ctrl.external {
+                "操作未完成".into()
+            } else {
+                message
+            };
             ui.reader.reject();
             ui.settings.prefs.auto = false;
             ui.reader.interrupt(now);
@@ -332,7 +347,11 @@ pub(super) fn submit(ui: &mut DialogueUi, m: &mut StoryMailbox, now: Duration) {
                 ui.reader.reject();
                 ui.reader.interrupt(now);
                 ui.settings.prefs.auto = false;
-                ui.ctrl.message = message;
+                ui.ctrl.message = if ui.ctrl.external {
+                    "操作未完成".into()
+                } else {
+                    message
+                };
             }
         }
         ui.bump_generation();
@@ -344,6 +363,11 @@ pub(super) fn activate(ui: &mut DialogueUi, tool: Tool) {
     if ui.reader.history_open() != matches!(tool, Tool::Back(_))
         || (ui.reader.history_open() && ui.ctrl.review)
     {
+        return;
+    }
+    if tool == Tool::Settings {
+        ui.ctrl.preferences = !ui.ctrl.preferences;
+        ui.clear_hits();
         return;
     }
     if tool == Tool::Skip && ui.ctrl.run.is_some() {
@@ -390,6 +414,13 @@ pub(super) fn consume(ui: &mut DialogueUi, event: &egui::Event, keyboard: bool) 
     else {
         return false;
     };
+    if ui.ctrl.preferences {
+        if *key == Key::Escape && !ui.ctrl.ignore_keys {
+            ui.ctrl.preferences = false;
+            ui.clear_hits();
+        }
+        return true;
+    }
     if !keyboard || ui.ctrl.ignore_keys {
         return true;
     }
@@ -428,16 +459,22 @@ pub(super) fn tools(
     label: &Style,
     m: &StoryMailbox,
 ) {
-    let font = FontId::new(label.size, label.family.clone());
+    let compact = ui.compact(geo);
+    let font = FontId::new(if compact { 14. } else { label.size }, label.family.clone());
     let min = Pos2::new(geo.visible.right() - geo.pad, geo.visible.top() + 4.);
     let (layer, buttons) = area(
         ctx,
         "trellia-story-tools",
         !ui.blocked(),
-        Order::Middle,
+        // 点过正文面板后它可能成为 Middle 顶层。试读工具不能随之失去命中。
+        if ui.ctrl.external && !ui.reader.history_open() {
+            Order::Foreground
+        } else {
+            Order::Middle
+        },
         Rect::from_min_max(
             Pos2::new((min.x - 320.).max(geo.visible.left()), min.y),
-            min + EVec2::new(0., geo.label + 10.),
+            min + EVec2::new(0., if compact { 30. } else { geo.label + 10. }),
         ),
         |a| {
             let mut x = min.x;
@@ -455,13 +492,27 @@ pub(super) fn tools(
                         },
                     ),
                     (Tool::Review, "回看"),
+                    (
+                        Tool::Settings,
+                        if ui.ctrl.preferences {
+                            "返回"
+                        } else {
+                            "设置"
+                        },
+                    ),
                 ] {
+                    if tool == Tool::Settings && !ui.ctrl.external {
+                        continue;
+                    }
                     if tool == Tool::Review && ui.reader.text().is_none() {
                         continue;
                     }
                     let (mut rect, g) = button_rect(a.painter(), title, &font, Pos2::new(x, min.y));
                     rect = rect.translate(EVec2::new(-rect.width(), 0.));
                     x = rect.left() - 6.;
+                    if ui.ctrl.preferences && tool != Tool::Settings {
+                        continue;
+                    }
                     paint_button(a.painter(), rect, g, Color32::from_rgb(48, 62, 89));
                     a.interact(rect, Id::new(("story-tool", title)), Sense::CLICK);
                     out.push((Target::Story(tool), rect));
@@ -469,17 +520,31 @@ pub(super) fn tools(
                 let message = if !ui.ctrl.message.is_empty() {
                     ui.ctrl.message.clone()
                 } else {
-                    m.saved
-                        .as_ref()
-                        .map_or_else(String::new, |id| format!("已保存 {id}"))
+                    m.saved.as_ref().map_or_else(String::new, |id| {
+                        if ui.ctrl.external {
+                            "已保存".into()
+                        } else {
+                            format!("已保存 {id}")
+                        }
+                    })
                 };
-                a.painter().text(
-                    min + EVec2::new(0., geo.label + 10.),
-                    Align2::RIGHT_TOP,
-                    message,
-                    font.clone(),
-                    Color32::WHITE,
-                );
+                if ui.ctrl.external {
+                    a.painter().text(
+                        Pos2::new(x, min.y + 4.),
+                        Align2::RIGHT_TOP,
+                        message,
+                        FontId::new(if compact { 11. } else { 14. }, label.family.clone()),
+                        Color32::WHITE,
+                    );
+                } else {
+                    a.painter().text(
+                        min + EVec2::new(0., geo.label + 10.),
+                        Align2::RIGHT_TOP,
+                        message,
+                        font.clone(),
+                        Color32::WHITE,
+                    );
+                }
             }
             out
         },
@@ -502,13 +567,27 @@ pub(super) fn back_buttons(
         return (list, actions);
     }
     let mut pos = list.min;
+    if ctrl.external && d.marks.len() > 1 {
+        let prefix = a.painter().text(
+            pos + EVec2::new(0., 4.),
+            Align2::LEFT_TOP,
+            "回到",
+            font.clone(),
+            Color32::WHITE,
+        );
+        pos.x = prefix.right() + 6.;
+    }
     for (index, (_, node)) in d
         .marks
         .iter()
         .take(d.marks.len().saturating_sub(1))
         .enumerate()
     {
-        let title = format!("回到 {} {node}", index + 1);
+        let title = if ctrl.external {
+            (index + 1).to_string()
+        } else {
+            format!("回到 {} {node}", index + 1)
+        };
         let (mut r, g) = button_rect(a.painter(), &title, font, pos);
         if r.right() > list.right() {
             pos.x = list.left();

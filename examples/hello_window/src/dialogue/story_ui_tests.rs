@@ -432,3 +432,264 @@ fn narrow_window_shared_pointer_reaches_last_option() {
     small(&mut run, vec![]);
     assert_eq!(ui(&run).reader.ending(), Some("z"));
 }
+
+mod preview {
+    use super::*;
+
+    // 从 egui 的绘制列表检查可读文本及裁剪矩形，不依赖机器是否安装中文字体。
+    #[derive(Default)]
+    struct Painted(Vec<(String, Rect, Rect)>);
+
+    fn frame(run: &mut HeadlessRunner, events: Vec<Event>) {
+        resized(run, 320., events);
+    }
+    fn resized(run: &mut HeadlessRunner, width: f32, events: Vec<Event>) {
+        run.frame_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(width, width * 9. / 16.),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            0.016,
+        );
+    }
+    fn start(nodes: &str) -> HeadlessRunner {
+        let mut app = assemble(chapter(nodes), DialogueConfig::default()).unwrap();
+        let w = app.world_mut();
+        w.resources.expect_mut::<StoryMailbox>().external = true;
+        let settings = &mut w.resources.expect_mut::<DialogueUi>().settings;
+        settings.width = 0.3;
+        settings.font_size = 40.;
+        app.insert_resource(Painted::default());
+        trellia::scene::add_ui_hook(&mut app, |w, ctx| {
+            let layers = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+            let text = &mut w.resources.expect_mut::<Painted>().0;
+            text.clear();
+            ctx.graphics(|g| {
+                for layer in layers {
+                    if let Some(list) = g.get(layer) {
+                        for item in list.all_entries() {
+                            if let egui::Shape::Text(t) = &item.shape {
+                                let rect = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                                text.push((t.galley.text().to_owned(), rect, item.clip_rect));
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        let mut run = trellia::run_headless(app);
+        for _ in 0..4 {
+            frame(&mut run, vec![]);
+        }
+        run
+    }
+    fn painted(run: &HeadlessRunner) -> &[(String, Rect, Rect)] {
+        &run.app().world().resources.expect::<Painted>().0
+    }
+    fn press(run: &mut HeadlessRunner, target: Target) {
+        let p = ui(run).target_rect(target).expect("目标存在").center();
+        frame(
+            run,
+            vec![Event::PointerMoved(p), click(p, true), click(p, false)],
+        );
+        frame(run, vec![]);
+    }
+    fn enter(run: &mut HeadlessRunner) {
+        frame(run, tap(Key::Enter));
+        frame(run, vec![]);
+    }
+
+    #[test]
+    fn f3_history_scroll_and_review_after_back() {
+        let mut nodes = String::new();
+        for (i, id) in ('a'..='g').enumerate() {
+            let next = (id as u8 + 1) as char;
+            nodes.push_str(&format!(
+                r#"("{id}",Line(text:"row{i}",revision:Some("SECRET"),next:"{next}")),"#
+            ));
+        }
+        nodes.push_str(
+            r#"("h",Choice(options:[(id:"o",label:"yes",next:"SECRET")])),("SECRET",End)"#,
+        );
+        let mut run = start(&nodes);
+        for _ in 0..14 {
+            if ui(&run).reader.phase() == Phase::Choice {
+                break;
+            }
+            enter(&mut run);
+        }
+        assert_eq!(ui(&run).reader.phase(), Phase::Choice);
+        press(&mut run, Target::HistoryOpen);
+        let mut rows = [false; 7];
+        for _ in 0..180 {
+            for (s, rect, clip) in painted(&run) {
+                if rect.is_positive()
+                    && clip.contains_rect(*rect)
+                    && let Some(i) = s.strip_prefix("row").and_then(|n| n.parse::<usize>().ok())
+                {
+                    rows[i] = true;
+                }
+            }
+            if rows.iter().all(|v| *v) {
+                break;
+            }
+            frame(
+                &mut run,
+                vec![
+                    Event::PointerMoved(Pos2::new(160., 135.)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., 4.),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(rows, [true; 7]);
+        let mut buttons = Vec::new();
+        for i in 0..7 {
+            let r = ui(&run).target_rect(Target::Story(Tool::Back(i))).unwrap();
+            assert!(r.is_positive() && r.bottom() <= 180. && r.right() <= 320.);
+            assert!(buttons.iter().all(|old| !r.intersects(*old)));
+            buttons.push(r);
+        }
+        press(&mut run, Target::Story(Tool::Back(0)));
+        assert_eq!(ui(&run).reader.text().as_deref(), Some("row0"));
+        if ui(&run).reader.phase() == Phase::Reveal {
+            enter(&mut run);
+        }
+        press(&mut run, Target::Story(Tool::Settings));
+        assert!(ui(&run).reader.clock().paused());
+        assert!(ui(&run).target_rect(Target::Story(Tool::Review)).is_none());
+        frame(&mut run, tap(Key::Enter));
+        press(&mut run, Target::Story(Tool::Settings));
+        assert!(!ui(&run).reader.clock().paused());
+        assert_eq!(ui(&run).reader.text().as_deref(), Some("row0"));
+        press(&mut run, Target::Story(Tool::Review));
+        assert!(ui(&run).reader.history_open());
+        assert!(ui(&run).ctrl.review);
+        assert_eq!(ui(&run).reader.text().as_deref(), Some("row0"));
+        assert!(painted(&run).iter().all(|(s, _, _)| !s.contains("SECRET")));
+    }
+
+    fn check_notice(run: &HeadlessRunner, message: &str) {
+        let (_, ink, clip) = painted(run)
+            .iter()
+            .find(|(s, _, _)| s == message)
+            .expect("状态文案存在");
+        assert!(ink.is_positive() && clip.contains_rect(*ink));
+        assert!(
+            painted(run)
+                .iter()
+                .all(|(s, r, _)| s == message || !ink.intersects(*r))
+        );
+        for (target, r, _) in &ui(run).targets {
+            if !matches!(target, Target::Body) {
+                assert!(!ink.intersects(*r), "{target:?} overlaps {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn f3_notices_and_settings_do_not_activate_underlying_targets() {
+        let mut run = start(r#"("a",Line(text:"word",speaker:"speaker",next:"z")),("z",End)"#);
+        enter(&mut run);
+        press(&mut run, Target::Story(Tool::Restore));
+        check_notice(&run, "操作未完成");
+        press(&mut run, Target::Story(Tool::Save));
+        check_notice(&run, "已保存");
+        let settings = Target::Story(Tool::Settings);
+        let old = ui(&run).target_rect(settings).unwrap().center();
+        frame(&mut run, vec![Event::PointerMoved(old), click(old, true)]);
+        resized(&mut run, 520., vec![click(old, false)]);
+        assert!(!ui(&run).ctrl.preferences);
+        frame(&mut run, vec![]);
+        press(&mut run, settings);
+        let p = ui(&run).target_rect(settings).unwrap().center();
+        let body = Pos2::new(150., 90.);
+        frame(
+            &mut run,
+            vec![
+                Event::PointerMoved(p),
+                click(p, true),
+                click(p, false),
+                Event::PointerMoved(body),
+                click(body, true),
+                click(body, false),
+            ],
+        );
+        frame(&mut run, vec![]);
+        assert!(!ui(&run).ctrl.preferences);
+        assert_eq!(ui(&run).reader.phase(), Phase::Full);
+        assert_eq!(ui(&run).reader.text().as_deref(), Some("word"));
+    }
+
+    #[test]
+    fn f3_choice_only_long_label_focus_end_and_restore() {
+        let opts = (0..32)
+            .map(|i| {
+                let label = if i == 0 {
+                    "W".repeat(24)
+                } else {
+                    format!("i{i}")
+                };
+                format!(r#"(id:"o{i}",label:"{label}",next:"SECRET")"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut run = start(&format!(r#"("a",Choice(options:[{opts}])),("SECRET",End)"#));
+        assert!(ui(&run).reader.text().is_none());
+        frame(&mut run, tap(Key::S));
+        frame(&mut run, vec![]);
+        check_notice(&run, "已保存");
+        for i in 0..32 {
+            if i > 0 {
+                frame(&mut run, tap(Key::ArrowDown));
+            }
+            assert_eq!(ui(&run).reader.focus(), i);
+            let rect = ui(&run)
+                .target_rect(Target::Choice { visit: 1, index: i })
+                .unwrap();
+            let text: String = painted(&run)
+                .iter()
+                .filter(|(s, ink, clip)| {
+                    s != "▶"
+                        && ink.is_positive()
+                        && clip.contains_rect(*ink)
+                        && rect.contains_rect(*ink)
+                })
+                .map(|(s, _, _)| s.as_str())
+                .collect();
+            assert_eq!(
+                text,
+                if i == 0 {
+                    "W".repeat(24)
+                } else {
+                    format!("i{i}")
+                }
+            );
+        }
+        press(
+            &mut run,
+            Target::Choice {
+                visit: 1,
+                index: 31,
+            },
+        );
+        assert_eq!(ui(&run).reader.ending(), Some("SECRET"));
+        assert!(painted(&run).iter().all(|(s, _, _)| !s.contains("SECRET")));
+        frame(&mut run, tap(Key::L));
+        step(&mut run, vec![]);
+        frame(&mut run, vec![]);
+        assert_eq!(ui(&run).reader.phase(), Phase::Choice);
+        assert_eq!(ui(&run).reader.focus(), 0);
+        assert!(ui(&run).reader.text().is_none());
+        assert_eq!(ui(&start(r#"("a",End)"#)).reader.ending(), Some("a"));
+    }
+}

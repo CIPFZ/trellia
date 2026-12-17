@@ -2,7 +2,7 @@
 //!
 //! 从 UTF-8 RON 字节校验声明，预先构建有界可达状态和转移。
 //! 会话按票据执行推进、选择、已读快进和回溯。快照只处理字节。
-//! UC-83 按稳定顺序提供完整的字体预检语料。宿主负责已读资料、存档发布、画面和声音。
+//! UC-83、UC-84 按稳定顺序提供预检语料和字段归属。宿主负责文件、已读资料、画面和声音。
 #![forbid(unsafe_code)]
 
 mod depth;
@@ -44,28 +44,72 @@ pub struct Chapter {
     rules: String,
     snapshot_base: usize,
 }
+
+/// 章节声明中需要展示的字段类别。对应 UC-84。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    /// 非空的对白署名。对应 UC-84。
+    Speaker,
+    /// 对白正文。对应 UC-84。
+    Body,
+    /// 选项标签。对应 UC-84。
+    Label,
+}
+
+/// 借用章节中已解码的文案及其归属，供宿主按字段预检。对应 UC-84。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayField<'a> {
+    /// 声明字段的节点 ID。对应 UC-84。
+    pub node: &'a str,
+    /// 字段类别。对应 UC-84。
+    pub kind: FieldKind,
+    /// 仅标签携带所属选项的 ID。对应 UC-84。
+    pub option: Option<&'a str>,
+    /// 原始文案，不包含界面固定用语。对应 UC-84。
+    pub text: &'a str,
+}
+
 impl Chapter {
-    /// 按节点 ID 升序枚举所有声明的非空说话人、正文和有序选项标签。对应 UC-83。
-    pub fn display_texts(&self) -> impl Iterator<Item = &str> + '_ {
-        self.source.nodes.iter().flat_map(|(_, node)| {
-            let speaker_and_text = match node {
+    /// 按节点 ID 升序借出所有声明的展示字段，含隐藏选项和不可达节点。
+    /// 非空署名先于正文，标签保留作者顺序，重复文案不合并。对应 UC-84。
+    pub fn display_fields(&self) -> impl Iterator<Item = DisplayField<'_>> + '_ {
+        self.source.nodes.iter().flat_map(|(node, n)| {
+            let head = match n {
                 Node::Line { speaker, text, .. } => [
-                    (!speaker.is_empty()).then_some(speaker.as_str()),
-                    Some(text.as_str()),
+                    (!speaker.is_empty()).then_some(DisplayField {
+                        node,
+                        kind: FieldKind::Speaker,
+                        option: None,
+                        text: speaker,
+                    }),
+                    Some(DisplayField {
+                        node,
+                        kind: FieldKind::Body,
+                        option: None,
+                        text,
+                    }),
                 ],
                 _ => [None, None],
             };
-            let options = match node {
+            let items = match n {
                 Node::Choice { options, .. } => options.as_slice(),
                 _ => &[],
             };
-            speaker_and_text
-                .into_iter()
+            head.into_iter()
                 .flatten()
-                .chain(options.iter().map(|o| o.label.as_str()))
+                .chain(items.iter().map(move |o| DisplayField {
+                    node,
+                    kind: FieldKind::Label,
+                    option: Some(&o.id),
+                    text: &o.label,
+                }))
         })
     }
 
+    /// 按节点 ID 升序枚举所有声明的非空说话人、正文和有序选项标签。对应 UC-83。
+    pub fn display_texts(&self) -> impl Iterator<Item = &str> + '_ {
+        self.display_fields().map(|f| f.text)
+    }
     /// 解析并校验一个完整章节，保留通过验证的声明和转移。对应 UC-80、UC-82。
     ///
     /// # Errors

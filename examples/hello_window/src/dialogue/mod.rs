@@ -7,7 +7,8 @@
 //! 背景是一个带计数器的可点击区域（游戏层，DrawList）；前景是说话人、正文、翻页提示、
 //! 选择按钮、历史和阅读设置（egui）。
 //!
-//! 可选 story 模式接入 trellia-story（UC-83），提供进程内保存、恢复、回溯与跳过。
+//! 可选 story 模式接入 trellia-story（UC-83、UC-84），提供进程内保存、恢复、回溯与跳过。
+//! 试读模式只使用启动时校验的独立章，存读与已读均不跨窗口。
 //! 不负责文件存档、配音、角色动画、编辑器、通用 UI 框架和输入法编辑控件。
 
 mod font;
@@ -19,7 +20,7 @@ mod story;
 #[cfg(feature = "story")]
 mod story_host;
 #[cfg(feature = "story")]
-pub use story_host::build_story_app;
+pub use story_host::{Launch, build_story_app, build_story_app_with};
 mod widget;
 
 #[cfg(test)]

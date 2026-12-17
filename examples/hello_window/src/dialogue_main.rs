@@ -1,12 +1,20 @@
 //! 运行：`cargo run -p hello_window --example dialogue -- [--font 路径[#索引]] [--live] [--shared-keys]`
 //!
-//! 编译 story 功能后可传入 `--story` 阅读内置章，不能与截图模式混用。
+//! 编译 story 后用 `--story` 阅读内置章或用 `--story-file <章节.ron>` 试读本地章（UC-84）。
+//! 两种入口不能混用，也不能与截图模式混用。
 //! 未指定字体时依次尝试环境变量 `TRELLIA_DIALOGUE_FONT` 与常见系统中文字体位置。
 //! `--live` 阅读时不冻结模拟；`--shared-keys` 让按键照常交给游戏，对话只用鼠标推进。
 //! `--capture 目录` 按固定脚本注入按键、改变窗口并截图后自动退出（验收用）：
 //! 核对不符退出码 2，截图或出帧超时退出码 3。
 
 mod dialogue_capture;
+#[cfg(feature = "story")]
+mod story_file;
+use std::{ffi::OsString, path::PathBuf};
+#[cfg(all(feature = "story", test))]
+use story_file::bounded_input;
+#[cfg(feature = "story")]
+use story_file::read_preview;
 
 use hello_window::dialogue::{self, BodyFont, DialogueConfig, FontSource, KeyboardPolicy};
 
@@ -14,49 +22,83 @@ struct Options {
     font: Option<String>,
     freeze: bool,
     keyboard: KeyboardPolicy,
-    capture: Option<std::path::PathBuf>,
+    capture: Option<PathBuf>,
+    preview: Option<PathBuf>,
     story: bool,
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     let mut opts = Options {
         font: None,
         freeze: true,
         keyboard: KeyboardPolicy::Exclusive,
         capture: None,
+        preview: None,
         story: false,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--font" | "--capture" => {
+        let arg = arg.to_str().ok_or("未知参数")?;
+        match arg {
+            "--story" | "--story-file" if !cfg!(feature = "story") => {
+                return Err("请用 --features story 编译后再指定剧情入口".into());
+            }
+            "--story" if opts.story => return Err("--story 不能重复指定".into()),
+            "--story" => opts.story = true,
+            "--story-file" if opts.preview.is_some() => {
+                return Err("--story-file 不能重复指定".into());
+            }
+            "--font" | "--capture" | "--story-file" => {
                 let value = args
                     .next()
-                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .filter(|s| !s.is_empty() && !s.as_encoded_bytes().starts_with(b"--"))
                     .ok_or_else(|| format!("{arg} 需要路径"))?;
-                if arg == "--font" {
-                    opts.font = Some(value)
-                } else {
-                    opts.capture = Some(value.into())
+                match arg {
+                    "--font" => {
+                        opts.font = Some(value.into_string().map_err(|_| "字体路径必须为 Unicode")?)
+                    }
+                    "--capture" => opts.capture = Some(value.into()),
+                    _ => opts.preview = Some(value.into()),
                 }
             }
             "--live" => opts.freeze = false,
             "--shared-keys" => opts.keyboard = KeyboardPolicy::Shared,
-            "--story" if !cfg!(feature = "story") => {
-                return Err("请用 --features story 编译后再指定 --story".into());
-            }
-            "--story" if opts.story => return Err("--story 不能重复指定".into()),
-            "--story" => opts.story = true,
-            other => return Err(format!("未知参数 {other}")),
+            _ => return Err("未知参数或多余路径".into()),
         }
     }
-    if opts.story && opts.capture.is_some() {
-        return Err("--story 与 --capture 不能同时使用".into());
+    if opts.story && opts.preview.is_some() {
+        return Err("--story 与 --story-file 不能同时使用".into());
+    }
+    if (opts.story || opts.preview.is_some()) && opts.capture.is_some() {
+        return Err("剧情入口与 --capture 不能同时使用".into());
     }
     Ok(opts)
 }
 
-fn build(source: FontSource, opts: &Options) -> Result<trellia::prelude::App, String> {
+fn build(opts: &Options) -> Result<trellia::prelude::App, String> {
+    #[cfg(feature = "story")]
+    if let Some(path) = &opts.preview {
+        let chapter = read_preview(path)?;
+        let source = FontSource::discover(opts.font.as_deref())
+            .ok_or("font unavailable，请用 --font 指定中文字体")?;
+        return dialogue::build_story_app_with(
+            source,
+            opts.freeze,
+            opts.keyboard,
+            dialogue::Launch::Preview(chapter.into()),
+        );
+    }
+    let source = FontSource::discover(opts.font.as_deref()).ok_or_else(|| {
+        format!(
+            "需要中文字体。用 --font 路径[#索引] 或环境变量 {} 指定 TTF/OTF/TTC 文件",
+            dialogue::FONT_ENV
+        )
+    })?;
+    eprintln!(
+        "dialogue: 正文字体 {}#{}",
+        source.path.display(),
+        source.index
+    );
     #[cfg(feature = "story")]
     if opts.story {
         return dialogue::build_story_app(source, opts.freeze, opts.keyboard);
@@ -70,28 +112,21 @@ fn build(source: FontSource, opts: &Options) -> Result<trellia::prelude::App, St
 }
 
 fn main() {
-    let opts = parse_args(std::env::args().skip(1)).unwrap_or_else(|err| {
-        eprintln!("dialogue: {err}");
+    let opts = parse_args(std::env::args_os().skip(1)).unwrap_or_else(|err| {
+        eprintln!("dialogue: args {err}");
         std::process::exit(2);
     });
-    let Some(source) = FontSource::discover(opts.font.as_deref()) else {
-        eprintln!(
-            "dialogue: 需要中文字体。用 --font 路径[#索引] 或环境变量 {} 指定 TTF/OTF/TTC 文件",
-            dialogue::FONT_ENV
-        );
-        std::process::exit(1);
-    };
-    eprintln!(
-        "dialogue: 正文字体 {}#{}",
-        source.path.display(),
-        source.index
-    );
-    let mut app = build(source, &opts).unwrap_or_else(|err| {
+    let mut app = build(&opts).unwrap_or_else(|err| {
         eprintln!("dialogue: {err}");
         std::process::exit(1);
     });
     let cfg = trellia::RunConfig {
-        title: "雾里的回信".into(),
+        title: if opts.preview.is_some() {
+            "剧情试读 · 进度仅本次有效"
+        } else {
+            "雾里的回信"
+        }
+        .into(),
         logical_size: dialogue::LOGICAL,
         ..trellia::RunConfig::default()
     };
@@ -131,9 +166,44 @@ mod cli_tests {
             "--capture --story",
         ] {
             assert!(
-                parse_args(args.split_whitespace().map(str::to_owned)).is_err(),
+                parse_args(args.split_whitespace().map(OsString::from)).is_err(),
                 "{args}"
             );
         }
     }
+
+    #[test]
+    fn f1_story_file_requires_one_path_and_exclusive_mode() {
+        let args = ["--live", "--story-file", "样例 1.RoN", "--shared-keys"];
+        let parsed = parse_args(args.map(Into::into));
+        assert_eq!(parsed.is_ok(), cfg!(feature = "story"));
+        if let Ok(opts) = parsed {
+            assert_eq!(opts.preview.unwrap(), std::path::PathBuf::from(args[2]));
+            assert!(!opts.freeze && !opts.story);
+            assert_eq!(opts.keyboard, KeyboardPolicy::Shared);
+        }
+        for args in [
+            "--story-file",
+            "--story-file --font",
+            "--story-file a.ron --story-file b.ron",
+            "--story --story-file a.ron",
+            "--story-file a.ron --story",
+            "--capture dir --story-file a.ron",
+            "--story-file a.ron --capture dir",
+            "--story-file a.ron --save-dir dir",
+            "--save-dir dir --story-file a.ron",
+        ] {
+            assert!(
+                parse_args(args.split_whitespace().map(Into::into)).is_err(),
+                "{args}"
+            );
+        }
+        assert!(parse_args(["--story-file".into(), "".into()]).is_err());
+        let bad = format!("\x1b\n{}", "s".repeat(4096));
+        let message = parse_args([bad.into()]).err().unwrap();
+        assert!(!message.chars().any(char::is_control) && message.len() <= 256);
+    }
 }
+
+#[cfg(test)]
+mod story_file_cli_tests;

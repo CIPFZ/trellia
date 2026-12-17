@@ -261,6 +261,21 @@ impl DialogueUi {
             false
         }
     }
+    fn external(&self) -> bool {
+        #[cfg(feature = "story")]
+        {
+            self.ctrl.external
+        }
+        #[cfg(not(feature = "story"))]
+        {
+            false
+        }
+    }
+
+    fn compact(&self, geo: &Geometry) -> bool {
+        self.external() && geo.visible.width() < 520.
+    }
+
     fn dynamic(&self) -> bool {
         #[cfg(feature = "story")]
         {
@@ -411,7 +426,13 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
     let label = DialogueUi::label_style();
     let label_h = shaping::EguiMeasure::new(ctx, &label).line_height();
     let pitch = shaping::EguiMeasure::new(ctx, &body).pitch();
-    let geo = geometry(&viewport, ppp, ui.settings.width, label_h, pitch);
+    let mut geo = geometry(&viewport, ppp, ui.settings.width, label_h, pitch);
+    // 窄窗为顶栏留出位置。先调整正文视口，再算分页与恢复锚点。
+    if ui.compact(&geo) {
+        let shift = (geo.visible.top() + 35. - geo.panel.top() - geo.pad).max(0.);
+        geo.panel.min.y += shift;
+        geo.text.min.y += shift;
+    }
     let sig = (ctx.content_rect(), ppp, geo, ui.fonts_gen);
     let stable = ui.sig == Some(sig);
     if !stable {
@@ -483,7 +504,15 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
     }
     // 3. 输入按处理前的状态解释，再推进时钟。
     if first {
+        #[cfg(feature = "story")]
+        let was_open = ui.ctrl.preferences;
         handle_input(ui, mailbox, ctx, stable, now);
+        #[cfg(feature = "story")]
+        if ui.ctrl.preferences {
+            ui.reader.pause();
+        } else if was_open {
+            ui.reader.interrupt(now);
+        }
         ui.reader.tick(now);
         #[cfg(feature = "story")]
         if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
@@ -520,7 +549,7 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
         story_ui::tools(ui, ctx, &geo, &label, m);
     }
     draw_history(ui, ctx, &geo, &body, &label, &entries, ppp);
-    draw_settings(ui, ctx, first);
+    draw_settings(ui, ctx, first, &geo);
     #[cfg(feature = "story")]
     if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
         m.history = ui.reader.history_open();
@@ -768,6 +797,7 @@ fn area<R>(
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (LayerId, R) {
     let out = egui::Area::new(Id::new(name))
+        .fade_in(name != "trellia-compact-settings")
         .enabled(interactive)
         .interactable(interactive)
         .order(order)
@@ -863,37 +893,41 @@ fn draw_panel(
                 ),
                 StrokeKind::Inside,
             );
-            let speaker = ui.reader.speaker();
-            painter.text(
-                Pos2::new(geo.panel.left() + geo.pad, geo.panel.top() + geo.pad),
-                Align2::LEFT_TOP,
-                speaker,
-                label_font.clone(),
-                Color32::from_rgb(255, 210, 120),
-            );
-            // 正文：整段成排后按可见范围绘制，逐字只改变截断位置。
-            let layout: Arc<Layout> = ui.reader.layout().clone();
-            if let Some(text) = ui.reader.text() {
-                let mut y = geo.text.top();
-                for (idx, glyphs, whole) in
-                    layout.visible_lines(ui.reader.page(), ui.reader.shown())
-                {
-                    let l = &layout.lines[idx];
-                    let galley =
-                        a.fonts_mut(|f| f.layout_job(line_job(&text[l.range.clone()], body)));
-                    paint_line(
-                        ui,
-                        &painter,
-                        Pos2::new(geo.text.left(), y),
-                        galley,
-                        glyphs,
-                        whole,
-                    );
-                    y += l.pitch;
+            // 选项占满窄窗的阅读区时，正文仍可通过回看单独阅读。
+            let separate = ui.compact(geo) && ui.reader.phase() == Phase::Choice;
+            if !separate {
+                let speaker = ui.reader.speaker();
+                painter.text(
+                    Pos2::new(geo.panel.left() + geo.pad, geo.panel.top() + geo.pad),
+                    Align2::LEFT_TOP,
+                    speaker,
+                    label_font.clone(),
+                    Color32::from_rgb(255, 210, 120),
+                );
+                // 正文：整段成排后按可见范围绘制，逐字只改变截断位置。
+                let layout: Arc<Layout> = ui.reader.layout().clone();
+                if let Some(text) = ui.reader.text() {
+                    let mut y = geo.text.top();
+                    for (idx, glyphs, whole) in
+                        layout.visible_lines(ui.reader.page(), ui.reader.shown())
+                    {
+                        let l = &layout.lines[idx];
+                        let galley =
+                            a.fonts_mut(|f| f.layout_job(line_job(&text[l.range.clone()], body)));
+                        paint_line(
+                            ui,
+                            &painter,
+                            Pos2::new(geo.text.left(), y),
+                            galley,
+                            glyphs,
+                            whole,
+                        );
+                        y += l.pitch;
+                    }
                 }
             }
             let footer = geo.panel.bottom() - geo.pad;
-            let pages = layout.pages.len().max(1);
+            let pages = ui.reader.layout().pages.len().max(1);
             let hint = match ui.reader.phase() {
                 Phase::Full if ui.reader.page() + 1 < pages => "▼ 下一页",
                 Phase::Full => "▼ 继续",
@@ -920,7 +954,11 @@ fn draw_panel(
             .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "历史"));
             let mut targets = vec![(Target::Body, geo.panel), (Target::HistoryOpen, hrect)];
             if let Some(ending) = ui.reader.ending() {
-                let text = format!("结局 {ending} · 重新开始");
+                let text = if ui.external() {
+                    "结局 · 重新开始".to_owned()
+                } else {
+                    format!("结局 {ending} · 重新开始")
+                };
                 let at = Pos2::new(hrect.right() + 12.0, top);
                 let (rrect, rgalley) = button_rect(&painter, &text, &label_font, at);
                 paint_button(&painter, rrect, rgalley, Color32::from_rgb(70, 60, 30));
@@ -943,12 +981,19 @@ fn draw_choices(
     ppp: f32,
     show: bool,
 ) {
+    let compact = ui.compact(geo);
     let style = Style {
-        size: label.size * 1.1,
+        size: if compact { 16. } else { label.size * 1.1 },
         ..label.clone()
     };
     let width = geo.panel.width().min(560.0);
-    let inner = (width - 2.0 * geo.pad - 12.0).max(20.0);
+    // 试读选项宽至少 240 点，为前缀与两侧留白合计至多 40 点。
+    let pad = if ui.external() {
+        geo.pad.min(14.)
+    } else {
+        geo.pad
+    };
+    let inner = (width - 2.0 * pad - 12.0).max(20.0);
     // 长选项换行变高，不用省略号。
     let mut boxes = Vec::new();
     let strict = ui.dynamic();
@@ -965,7 +1010,14 @@ fn draw_choices(
     let gap = (geo.pad * 0.6).max(4.0);
     let total: f32 =
         boxes.iter().map(|b| b.2).sum::<f32>() + gap * boxes.len().saturating_sub(1) as f32;
-    let start = geo.visible.top() + if strict { geo.label * 2. + 18. } else { 0. };
+    let start = geo.visible.top()
+        + if compact {
+            35.
+        } else if strict {
+            geo.label * 2. + 18.
+        } else {
+            0.
+        };
     let mut room = (geo.panel.top() - start - 2.0 * gap).max(0.0);
     // 小窗口里把选项层扩展到页脚上方，保留工具栏、历史与全文回看。
     // 单个选项过高或选项太多时，仍由同一个可滚动视口显示。
@@ -1067,11 +1119,7 @@ fn draw_choices(
                     );
                 }
                 for (g, pitch) in galleys {
-                    painter.galley(
-                        Pos2::new(rect.left() + geo.pad + 12.0, ly),
-                        g,
-                        Color32::WHITE,
-                    );
+                    painter.galley(Pos2::new(rect.left() + pad + 12.0, ly), g, Color32::WHITE);
                     ly += pitch;
                 }
                 let id = Id::new(("trellia-dialogue-choice", visit, option.0));
@@ -1112,7 +1160,8 @@ fn draw_history(
         return;
     }
     let rect = geo.visible.shrink(geo.pad);
-    let label_font = FontId::new(label.size, label.family.clone());
+    let compact = ui.compact(geo);
+    let label_font = FontId::new(if compact { 14. } else { label.size }, label.family.clone());
     let fonts_gen = ui.fonts_gen;
     let strict = ui.dynamic();
     #[cfg(feature = "story")]
@@ -1174,8 +1223,17 @@ fn draw_history(
             let actions = vec![(Target::HistoryModal, rect), (Target::HistoryClose, crect)];
             #[cfg(feature = "story")]
             let (list, actions) = story_ui::back_buttons(ctrl, a, list, actions, &label_font);
+            #[cfg(feature = "story")]
+            let list = if ctrl.external {
+                let mut rect = list;
+                rect.min.y = (rect.min.y * ppp).ceil() / ppp;
+                rect.min.x = (rect.min.x * ppp).ceil() / ppp;
+                rect
+            } else {
+                list
+            };
             let width = (list.width() - 16.0).max(40.0);
-            let name_h = label.size * 1.3;
+            let name_h = label_font.size * 1.3;
             let gap = geo.pad * 0.6;
             let key = (
                 width.to_bits(),
@@ -1209,6 +1267,11 @@ fn draw_history(
                 scroll = scroll.vertical_scroll_offset(fix);
             }
             let mut list_ui = a.new_child(egui::UiBuilder::new().max_rect(list));
+            #[cfg(feature = "story")]
+            if ctrl.external {
+                scroll = scroll.min_scrolled_height(1.);
+                list_ui.set_clip_rect(list.intersect(a.clip_rect()));
+            }
             let out = scroll.show_viewport(&mut list_ui, |s, viewport| {
                 s.set_height(total);
                 let origin = s.max_rect().min;
@@ -1231,6 +1294,15 @@ fn draw_history(
                     });
                     laid += 1;
                     let real = name_h + layout.lines.iter().map(|l| l.pitch).sum::<f32>() + gap;
+                    // 窄窗移除末行多余的行距，保留字面高度，方便同时看见说话人和正文。
+                    let real = if compact {
+                        real - layout
+                            .lines
+                            .last()
+                            .map_or(0., |l| (l.pitch - body.size * 1.5).max(0.))
+                    } else {
+                        real
+                    };
                     if (real - h).abs() > 0.5 {
                         if top + h <= viewport.min.y {
                             shift += real - h;
@@ -1271,47 +1343,79 @@ fn draw_history(
         .extend(targets.into_iter().map(|(t, r)| (t, r, layer)));
 }
 
-fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context, first: bool) {
+fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context, first: bool, _geo: &Geometry) {
     let mut s = ui.settings;
     let mut toggle_history = false;
-    egui::Window::new("阅读设置")
-        .enabled(!ui.blocked())
-        .interactable(!ui.blocked())
-        .id(Id::new("trellia-dialogue-settings"))
-        .default_pos(Pos2::new(12.0, 12.0))
-        .collapsible(true)
-        .default_open(s.panel && !ui.dynamic())
-        .resizable(false)
-        .show(ctx, |w| {
-            w.add(egui::Slider::new(&mut s.width, 0.4..=1.0).text("对话框宽度"));
-            w.add(
-                egui::Slider::new(&mut s.font_size, 14.0..=40.0)
-                    .step_by(1.0)
-                    .text("字号"),
-            );
-            w.add(egui::Slider::new(&mut s.prefs.cps, 5..=80).text("字/秒"));
-            w.checkbox(&mut s.prefs.instant, "立即显示");
-            w.checkbox(&mut s.prefs.auto, "自动阅读");
-            let text = if ui.reader.history_open() {
-                "返回对话"
+    let mut controls = |w: &mut egui::Ui| {
+        w.add(egui::Slider::new(&mut s.width, 0.4..=1.0).text("对话框宽度"));
+        w.add(
+            egui::Slider::new(&mut s.font_size, 14.0..=40.0)
+                .step_by(1.0)
+                .text("字号"),
+        );
+        w.add(egui::Slider::new(&mut s.prefs.cps, 5..=80).text("字/秒"));
+        w.checkbox(&mut s.prefs.instant, "立即显示");
+        w.checkbox(&mut s.prefs.auto, "自动阅读");
+    };
+    if ui.external() {
+        #[cfg(feature = "story")]
+        if ui.ctrl.preferences && !ui.reader.history_open() {
+            ui.targets
+                .retain(|(t, _, _)| *t == Target::Story(story_ui::Tool::Settings));
+            let mut r = _geo.visible;
+            r.min.y += if ui.compact(_geo) {
+                36.
             } else {
-                "打开历史"
+                _geo.label + 14.
             };
-            toggle_history = w.button(text).clicked();
-            // 排版与刷新统计：人工体验时核对缓存与静止刷新。
-            let (c, h, st) = (ui.cache_stats(), ui.history_stats(), ui.stats);
-            w.label(format!(
-                "排版 {} 次 · 命中 {} · 缓存 {:.1}/{:.1} KiB",
-                c.builds + h.builds,
-                c.hits + h.hits,
-                (c.bytes + h.bytes) as f32 / 1024.0,
-                (c.peak_bytes + h.peak_bytes) as f32 / 1024.0,
-            ));
-            w.label(format!(
-                "刷新请求 立即 {} · 定时 {} · 帧 {}",
-                st.repaint_now, st.repaint_after, st.frames
-            ));
-        });
+            area(
+                ctx,
+                "trellia-compact-settings",
+                !ui.blocked(),
+                Order::Foreground,
+                r,
+                |a| {
+                    a.painter()
+                        .rect_filled(r, 0., Color32::from_rgb(16, 20, 29));
+                    let mut child = a.new_child(egui::UiBuilder::new().max_rect(r.shrink(5.)));
+                    egui::ScrollArea::vertical()
+                        .max_height(r.height() - 10.)
+                        .show(&mut child, |w| controls(w));
+                },
+            );
+        }
+    } else {
+        egui::Window::new("阅读设置")
+            .enabled(!ui.blocked())
+            .interactable(!ui.blocked())
+            .id(Id::new("trellia-dialogue-settings"))
+            .default_pos(Pos2::new(12.0, 12.0))
+            .collapsible(true)
+            .default_open(ui.settings.panel && !ui.dynamic())
+            .resizable(false)
+            .show(ctx, |w| {
+                controls(w);
+                let text = if ui.reader.history_open() {
+                    "返回对话"
+                } else {
+                    "打开历史"
+                };
+                toggle_history = w.button(text).clicked();
+                // 排版与刷新统计：人工体验时核对缓存与静止刷新。
+                let (c, h, st) = (ui.cache_stats(), ui.history_stats(), ui.stats);
+                w.label(format!(
+                    "排版 {} 次 · 命中 {} · 缓存 {:.1}/{:.1} KiB",
+                    c.builds + h.builds,
+                    c.hits + h.hits,
+                    (c.bytes + h.bytes) as f32 / 1024.0,
+                    (c.peak_bytes + h.peak_bytes) as f32 / 1024.0,
+                ));
+                w.label(format!(
+                    "刷新请求 立即 {} · 定时 {} · 帧 {}",
+                    st.repaint_now, st.repaint_after, st.frames
+                ));
+            });
+    }
     if ui.dynamic() && (!first || ui.reader.phase() == Phase::Pending || ui.reader.history_open()) {
         return;
     }
