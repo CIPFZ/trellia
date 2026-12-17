@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// 章节接纳失败的位置和稳定分类。对应 UC-80。
+/// 章节接纳、快照解码或迁移失败的位置和稳定分类。对应 UC-80、UC-82。
 #[derive(Debug)]
 pub struct Diagnostic {
     code: &'static str,
@@ -12,27 +12,27 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// 错误分类，调用方可用它分组，无需解析报错文案。对应 UC-80。
+    /// 错误分类，调用方可用它分组，无需解析报错文案。对应 UC-80、UC-82。
     #[must_use]
     pub fn code(&self) -> &'static str {
         self.code
     }
-    /// 已解析出章节时，返回声明的章节 ID。对应 UC-80。
+    /// 已有章节上下文时，返回所校验的章节 ID。对应 UC-80、UC-82。
     #[must_use]
     pub fn chapter(&self) -> Option<&str> {
         self.chapter.as_deref()
     }
-    /// 静态错误所在节点，或失败操作的源等待点。对应 UC-80。
+    /// 静态错误所在节点，或失败操作的源等待点。对应 UC-80、UC-82。
     #[must_use]
     pub fn node(&self) -> Option<&str> {
         self.node.as_deref()
     }
-    /// 出错字段、选项 ID 或动作名。对应 UC-80。
+    /// 出错字段、历史操作位置、选项 ID 或动作名。对应 UC-80、UC-82。
     #[must_use]
     pub fn field(&self) -> Option<&str> {
         self.field.as_deref()
     }
-    /// 解析位置的行和列，均从 1 起算。对应 UC-80。
+    /// 解析位置的行和列，均从 1 起算。对应 UC-80、UC-82。
     #[must_use]
     pub fn position(&self) -> Option<(usize, usize)> {
         self.position

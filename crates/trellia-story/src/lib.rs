@@ -1,14 +1,17 @@
-//! UC-80 短篇章节接纳与只读遍历，UC-81 独立阅读会话。
+//! UC-80 短篇章节接纳与只读遍历，UC-81 独立阅读会话，UC-82 快照与迁移。
 //!
 //! 从 UTF-8 RON 字节校验声明，预先构建有界可达状态和转移。
-//! 会话按票据执行推进、选择、已读快进和回溯。宿主负责已读资料、存档、画面和声音。
+//! 会话按票据执行推进、选择、已读快进和回溯。快照只处理字节。
+//! 宿主负责已读资料、存档发布、画面和声音。
 #![forbid(unsafe_code)]
 
 mod depth;
 mod diagnostic;
 mod graph;
 mod history;
+mod rules;
 mod session;
+mod snapshot;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -18,6 +21,7 @@ pub use session::{
     Action, CheckpointId, Commit, Event, Fault, HistoryEntry, ReadKey, Reading, Session, Stop,
     Ticket, View,
 };
+pub use snapshot::Snapshot;
 use source::{Node, Source};
 
 /// 当前等待点的变量值。枚举成员借用章节的声明。对应 UC-80。
@@ -31,29 +35,35 @@ pub enum Value<'a> {
     Tag(&'a str),
 }
 
-/// 包含原始文案和全部可达等待点的不可变章节。对应 UC-80。
+/// 包含原始文案、逻辑规则和全部可达等待点的不可变章节。对应 UC-80、UC-82。
 #[derive(Debug)]
 pub struct Chapter {
     source: Source,
     states: Vec<State>,
     edges: usize,
+    rules: String,
+    snapshot_base: usize,
 }
 impl Chapter {
-    /// 解析并校验一个完整章节，保留通过验证的声明和转移。对应 UC-80。
+    /// 解析并校验一个完整章节，保留通过验证的声明和转移。对应 UC-80、UC-82。
     ///
     /// # Errors
-    /// 输入超限、声明非法或任一可达操作无法抵达合法等待点时返回诊断。
+    /// 输入超限、声明非法、可达操作没有合法后继或必要快照超限时返回诊断。
     pub fn from_ron(bytes: &[u8]) -> Result<Self, Diagnostic> {
         let source = source::parse(bytes)?;
         let mut graph = graph::Builder::new(&source);
         graph.expand()?;
         let states = graph.states;
         let edges = graph.edges;
-        Ok(Self {
+        let mut chapter = Self {
+            rules: rules::canonical(&source)?,
+            snapshot_base: 0,
             source,
             states,
             edges,
-        })
+        };
+        chapter.snapshot_base = snapshot::preflight(&chapter, snapshot::LIMIT)?;
+        Ok(chapter)
     }
 
     /// 入口自动步骤结束后的第一个等待点。对应 UC-80。

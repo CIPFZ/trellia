@@ -1,12 +1,14 @@
-//! UC-81 的有界阅读历史。状态和文案由不可变章节持有。
-use crate::{Chapter, Point, Value};
+//! UC-81、UC-82 的有界阅读历史。状态和文案由不可变章节持有。
+use crate::{Chapter, Point, Value, snapshot::Bound};
 use std::collections::VecDeque;
 
 #[cfg(test)]
 mod tests;
 
-const STEPS: usize = 128;
-const STEP_BYTES: usize = 64 * 1024;
+/// 会话与快照共享的历史条数上限。对应 UC-81、UC-82。
+pub(crate) const STEPS: usize = 128;
+/// 会话与快照共享的历史字节上限。对应 UC-81、UC-82。
+pub(crate) const STEP_BYTES: usize = 64 * 1024;
 const MARKS: usize = 8;
 const MARK_BYTES: usize = 32 * 1024;
 
@@ -25,8 +27,8 @@ struct Mark {
     bytes: usize,
 }
 
-/// 已提交路径的完整边后缀及可回溯的连续访问后缀。对应 UC-81。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 已提交路径的完整边后缀及可回溯的连续访问后缀。对应 UC-81、UC-82。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct History {
     steps: VecDeque<Step>,
     marks: VecDeque<Mark>,
@@ -37,13 +39,22 @@ pub(crate) struct History {
 impl History {
     /// 在章节入口记录首次访问。对应 UC-81。
     pub(crate) fn new(chapter: &Chapter, visit: u64) -> Self {
-        let mut h = Self {
-            steps: VecDeque::new(),
-            marks: VecDeque::new(),
-            bytes: 0,
-            truncated: false,
-        };
+        let mut h = Self::default();
         h.mark(visit, 0, key_bytes(chapter, 0));
+        h
+    }
+
+    /// 重建已核验的展示历史，只给当前位置签发检查点。对应 UC-82。
+    pub(crate) fn restore(chapter: &Chapter, bound: Bound, visit: u64) -> Self {
+        let mut h = Self {
+            truncated: bound.truncated,
+            ..Self::default()
+        };
+        for (from, choice, to) in bound.steps {
+            let bytes = step_bytes(chapter, from, choice, to);
+            h.append(from, choice, to, bytes);
+        }
+        h.mark(visit, bound.current, key_bytes(chapter, bound.current));
         h
     }
 
@@ -69,15 +80,7 @@ impl History {
         to: usize,
         visit: u64,
     ) {
-        let key = key_bytes(chapter, to);
-        let action = choice.map_or(0, |i| {
-            let point = Point {
-                chapter,
-                state: &chapter.states[from],
-            };
-            point.options().nth(i).unwrap().0.len()
-        });
-        let bytes = r#"("",)"#.len() + action + key;
+        let (key, bytes) = key_and_step_bytes(chapter, from, choice, to);
         while self.steps.len() >= STEPS || self.bytes + bytes > STEP_BYTES {
             // 只有后缀起点还保有检查点时，移除首边才会使它失效。
             if self.marks.len() > self.steps.len() {
@@ -86,6 +89,11 @@ impl History {
             self.bytes -= self.steps.pop_front().unwrap().bytes;
             self.truncated = true;
         }
+        self.append(from, choice, to, bytes);
+        self.mark(visit, to, key);
+    }
+
+    fn append(&mut self, from: usize, choice: Option<usize>, to: usize, bytes: usize) {
         self.steps.push_back(Step {
             from,
             choice,
@@ -93,7 +101,6 @@ impl History {
             bytes,
         });
         self.bytes += bytes;
-        self.mark(visit, to, key);
     }
 
     /// 按访问号撤销后续步骤，目标原地换发新访问号。对应 UC-81。
@@ -124,9 +131,37 @@ impl History {
     }
 }
 
-// 按紧凑 RON 的稳定字段计费。ID 均为无需转义的 ASCII，不生成字符串。
-// 最长 ID 为 48 字节，变量、可见选项各至多 32 项，单个 K 不到 6 KiB。
-fn key_bytes(chapter: &Chapter, index: usize) -> usize {
+/// 一条完整历史边的计费长度，选项按可见顺序定位。对应 UC-81、UC-82。
+pub(crate) fn step_bytes(
+    chapter: &Chapter,
+    from: usize,
+    choice: Option<usize>,
+    to: usize,
+) -> usize {
+    key_and_step_bytes(chapter, from, choice, to).1
+}
+
+// 正常推进还要为检查点计费，到达状态只需计算一次。
+fn key_and_step_bytes(
+    chapter: &Chapter,
+    from: usize,
+    choice: Option<usize>,
+    to: usize,
+) -> (usize, usize) {
+    let action = choice.map_or(0, |i| {
+        let point = Point {
+            chapter,
+            state: &chapter.states[from],
+        };
+        point.options().nth(i).unwrap().0.len()
+    });
+    let key = key_bytes(chapter, to);
+    (key, key + r#"("",)"#.len() + action)
+}
+
+/// 按紧凑 RON 的稳定字段计费。ID 均为无需转义的 ASCII，不生成字符串。
+/// 最长 ID 为 48 字节，变量、可见选项各至多 32 项，单个 K 不到 6 KiB。对应 UC-81、UC-82。
+pub(crate) fn key_bytes(chapter: &Chapter, index: usize) -> usize {
     let state = &chapter.states[index];
     let point = Point { chapter, state };
     let wait = if point.is_end() {

@@ -6,7 +6,9 @@
 
 **先试读《雾里的回信》。** 在工作区根目录运行 `cargo run --locked -p trellia-story --example chapter`。默认沿第一条可用分支走到结局。要试读赶路路线，在命令后追加 `-- leave bottle`。这个[纯文字示例](../../crates/trellia-story/examples/chapter.rs)从 RON 构造只读章节，按稳定标识查询分支。可用接口见[章节库](../../crates/trellia-story/README.md)。
 
-**回到选项再试一次。** 运行 `cargo run --locked -p trellia-story --example session`。这个[会话示例](../../crates/trellia-story/examples/session.rs)使用同一章，演示如何保留已读记录、回溯并改选。进度保存在内存里，跨进程存读留给 L3。
+**回到选项再试一次。** 运行 `cargo run --locked -p trellia-story --example session`。这个[会话示例](../../crates/trellia-story/examples/session.rs)使用同一章，演示如何保留已读记录、回溯并改选。
+
+**保存渡口的选择。** 运行 `cargo run --locked -p trellia-story --example snapshot` 查看[无头存读示例](../../crates/trellia-story/examples/snapshot.rs)。应用可以保存快照字节，下次用对应的章节恢复。保存时的阅读历史仍可查看，恢复后只能从新位置开始积累回溯点。详见[存读与迁移](saves.md)。
 
 同一份故事可以接到塔防游戏的章节间对话，也可以加上背景、立绘和声音，成为完整的视觉小说。剧情模块只需要内容、当前状态和明确输入。选择纯文字测试时无需打开窗口、解码图片或连接音频设备。
 
@@ -61,7 +63,7 @@ flowchart TD
 | 验证范围 | 首个可观察结果 |
 |---|---|
 | 纯文字 | 三条合法路径、两种结局和非法选择均可复现。不引用 egui、图像或音频 |
-| 存档与改选 | 从 C2 恢复得到相同选项。退回 C1 改选后旧分支消失，已读与历史各守其规则 |
+| 存档与改选 | 从 C2 恢复得到相同选项。未读档的会话可退回仍在窗口内的 C1 改选，旧分支消失，已读保留 |
 | 接入 [K3](../ui/dialogue.md) | 补全、翻页、选择、历史、自动阅读和语言切换互不误触 |
 | 可选演出与游戏联动 | 播放、跳过、读档和外部请求均有独立验收。缺图、静音和重复通知不改变剧情 |
 | 创作工具 | 作者能定位无效分支、写作试读、修正译文并独立交付 |

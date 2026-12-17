@@ -1,6 +1,6 @@
 use crate::{Diagnostic, Value};
 use serde::de::{self, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
 // 显式空串也必须经过标识校验。仅字段缺省时取 None。
@@ -8,7 +8,8 @@ fn explicit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error>
     String::deserialize(d).map(Some)
 }
 
-fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
+/// 限制章节、快照和迁移映射的列表长度。对应 UC-80、UC-82。
+pub(crate) fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
     struct Items<T, const N: usize>(std::marker::PhantomData<T>);
@@ -53,19 +54,19 @@ pub(crate) struct Source {
     #[serde(deserialize_with = "cap256")]
     pub(crate) nodes: Vec<(String, Node)>,
 }
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub(crate) enum Decl {
     Bool(bool),
     Int(i32, i32, i32),
     Enum(Vec<String>, String),
 }
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub(crate) enum Literal {
     Bool(bool),
     Int(i32),
     Tag(String),
 }
-#[derive(Deserialize, Default, Debug)]
+#[derive(Deserialize, Serialize, PartialEq, Default, Debug)]
 pub(crate) enum Cond {
     #[default]
     Always,
@@ -75,7 +76,7 @@ pub(crate) enum Cond {
     All(Vec<Cond>),
     Any(Vec<Cond>),
 }
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub(crate) enum Update {
     Set(String, Literal),
     Add(String, i32),
