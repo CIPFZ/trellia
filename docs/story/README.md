@@ -4,7 +4,9 @@
 
 [ADR-041 已接受](../decisions/ADR-041-story-runtime.md) · [运行时架构契约](architecture.md) · [实施与验收矩阵](acceptance.md)
 
-**先试读《雾里的回信》。** 在工作区根目录运行 `cargo run --locked -p trellia-story --example chapter`。默认沿第一条可用分支走到结局。要试读赶路路线，在命令后追加 `-- leave bottle`。这个[纯文字示例](../../crates/trellia-story/examples/chapter.rs)从 RON 构造只读章节，按稳定标识查询分支。可用接口见[章节库](../../crates/trellia-story/README.md)。会话、存档和改选属于后续阶段。
+**先试读《雾里的回信》。** 在工作区根目录运行 `cargo run --locked -p trellia-story --example chapter`。默认沿第一条可用分支走到结局。要试读赶路路线，在命令后追加 `-- leave bottle`。这个[纯文字示例](../../crates/trellia-story/examples/chapter.rs)从 RON 构造只读章节，按稳定标识查询分支。可用接口见[章节库](../../crates/trellia-story/README.md)。
+
+**回到选项再试一次。** 运行 `cargo run --locked -p trellia-story --example session`。这个[会话示例](../../crates/trellia-story/examples/session.rs)使用同一章，演示如何保留已读记录、回溯并改选。进度保存在内存里，跨进程存读留给 L3。
 
 同一份故事可以接到塔防游戏的章节间对话，也可以加上背景、立绘和声音，成为完整的视觉小说。剧情模块只需要内容、当前状态和明确输入。选择纯文字测试时无需打开窗口、解码图片或连接音频设备。
 

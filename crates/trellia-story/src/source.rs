@@ -44,7 +44,7 @@ fn cap256<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>
 #[serde(deny_unknown_fields)]
 pub(crate) struct Source {
     format: u32,
-    work: String,
+    pub(crate) work: String,
     pub(crate) chapter: String,
     pub(crate) version: String,
     pub(crate) start: String,

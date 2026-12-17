@@ -1,17 +1,23 @@
-//! UC-80 短篇章节接纳与只读遍历。
+//! UC-80 短篇章节接纳与只读遍历，UC-81 独立阅读会话。
 //!
 //! 从 UTF-8 RON 字节校验声明，预先构建有界可达状态和转移。
-//! 宿主负责读取文件、阅读会话、存档、画面和声音。
+//! 会话按票据执行推进、选择、已读快进和回溯。宿主负责已读资料、存档、画面和声音。
 #![forbid(unsafe_code)]
 
 mod depth;
 mod diagnostic;
 mod graph;
+mod history;
+mod session;
 mod source;
 #[cfg(test)]
 mod tests;
 pub use diagnostic::Diagnostic;
 use graph::State;
+pub use session::{
+    Action, CheckpointId, Commit, Event, Fault, HistoryEntry, ReadKey, Reading, Session, Stop,
+    Ticket, View,
+};
 use source::{Node, Source};
 
 /// 当前等待点的变量值。枚举成员借用章节的声明。对应 UC-80。
