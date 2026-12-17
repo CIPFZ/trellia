@@ -1,10 +1,17 @@
-//! UC-83、UC-84 会话与阅读控件的单次交接。阅读器只保存展示和待确认凭据。
+//! UC-83、UC-84、UC-85 会话与阅读控件的单次交接。阅读器只保存展示和待确认凭据。
 use super::*;
 use crate::dialogue::{
     reader::StoryPage,
     story_host::{Op, Reply, Token},
 };
 use trellia::story::{Action, CheckpointId, View};
+
+#[path = "story_ui/local.rs"]
+pub(super) mod local;
+use crate::dialogue::story_host::{LocalAction, LocalPhase, LocalView};
+
+pub(in crate::dialogue) const LOCAL_TEXT: &str =
+    "本地存档只读选择版本未核验第代处理中的刷新确认取消预览上一页下一页尚无0123456789/·";
 
 #[cfg(test)]
 #[path = "story_ui_tests.rs"]
@@ -101,12 +108,22 @@ pub(in crate::dialogue) enum Tool {
     Review,
     Settings,
     Back(usize),
+    Version(u64),
+    Previous,
+    Next,
+    Refresh,
+    Confirm,
+    Cancel,
     Restart,
 }
 
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) external: bool,
+    pub(super) local: Option<LocalView>,
+    pub(super) storage: Option<LocalAction>,
+    selected: usize,
+    page_size: usize,
     pub(super) preferences: bool,
     pub(super) live: bool,
     pub(super) display: Option<Arc<Display>>,
@@ -126,6 +143,15 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    pub(super) fn modal(&self) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|v| v.phase != LocalPhase::Idle)
+    }
+    pub(super) fn toolbar(&self) -> bool {
+        self.external || self.local.is_some()
+    }
+
     pub(super) fn review_title(&self) -> Option<String> {
         if !self.review {
             return None;
@@ -244,6 +270,7 @@ pub(super) fn receive(
     key_of: &impl Fn(&str) -> LayoutKey,
     build: &impl Fn(&str) -> Layout,
 ) {
+    let restored = local::receive(ui, m, now);
     if std::mem::take(&mut m.resumed) {
         ui.ctrl.events.clear();
         ui.clear_hits();
@@ -304,6 +331,9 @@ pub(super) fn receive(
         ui.reader.set_prefs(ui.settings.prefs);
     }
     ui.reader.show(page, layout);
+    if restored && ui.reader.phase() == Phase::Reveal {
+        ui.reader.confirm();
+    }
     ui.reader.interrupt(now);
     ui.bump_generation();
 }
@@ -322,6 +352,14 @@ pub(super) fn submit(ui: &mut DialogueUi, m: &mut StoryMailbox, now: Duration) {
         && let Some(run) = ui.ctrl.run.take()
     {
         m.cancel_skip(&run);
+    }
+    let storage = ui.ctrl.storage.take();
+    if storage.is_some() {
+        ui.settings.prefs.auto = false;
+        ui.reader.set_prefs(ui.settings.prefs);
+        if let Some(run) = ui.ctrl.run.take() {
+            m.cancel_skip(&run);
+        }
     }
     if std::mem::take(&mut ui.ctrl.save) {
         m.save();
@@ -356,9 +394,20 @@ pub(super) fn submit(ui: &mut DialogueUi, m: &mut StoryMailbox, now: Duration) {
         }
         ui.bump_generation();
     }
+    // 普通阅读和保存竞争时，先把阅读请求交给场景更新。
+    if let Some(action) = storage
+        && !m.local_action(action)
+        && !ui.ctrl.modal()
+        && ui.ctrl.pending.is_none()
+    {
+        ui.reader.interrupt(now);
+    }
 }
 
 pub(super) fn activate(ui: &mut DialogueUi, tool: Tool) {
+    if ui.ctrl.local.is_some() && !ui.reader.history_open() && local::activate(ui, tool) {
+        return;
+    }
     // 回溯只属于历史层。只读回看与历史都不接收下层工具。
     if ui.reader.history_open() != matches!(tool, Tool::Back(_))
         || (ui.reader.history_open() && ui.ctrl.review)
@@ -424,6 +473,9 @@ pub(super) fn consume(ui: &mut DialogueUi, event: &egui::Event, keyboard: bool) 
     if !keyboard || ui.ctrl.ignore_keys {
         return true;
     }
+    if ui.ctrl.local.is_some() && !ui.reader.history_open() && local::key(ui, *key) {
+        return true;
+    }
     let tool = if ui.reader.history_open() {
         match key {
             Key::B if !ui.ctrl.review => ui
@@ -467,7 +519,7 @@ pub(super) fn tools(
         "trellia-story-tools",
         !ui.blocked(),
         // 点过正文面板后它可能成为 Middle 顶层。试读工具不能随之失去命中。
-        if ui.ctrl.external && !ui.reader.history_open() {
+        if ui.ctrl.toolbar() && !ui.reader.history_open() {
             Order::Foreground
         } else {
             Order::Middle
@@ -501,21 +553,32 @@ pub(super) fn tools(
                         },
                     ),
                 ] {
-                    if tool == Tool::Settings && !ui.ctrl.external {
+                    if tool == Tool::Settings && !ui.ctrl.toolbar() {
                         continue;
                     }
                     if tool == Tool::Review && ui.reader.text().is_none() {
                         continue;
                     }
+                    let disabled =
+                        tool == Tool::Save && m.local.as_ref().is_some_and(|v| !v.writable);
+                    let title = if disabled { "只读" } else { title };
                     let (mut rect, g) = button_rect(a.painter(), title, &font, Pos2::new(x, min.y));
                     rect = rect.translate(EVec2::new(-rect.width(), 0.));
                     x = rect.left() - 6.;
                     if ui.ctrl.preferences && tool != Tool::Settings {
                         continue;
                     }
+                    if disabled {
+                        a.interact(rect, Id::new("local-read-only"), Sense::CLICK);
+                        paint_button(a.painter(), rect, g, Color32::from_gray(40));
+                        continue;
+                    }
                     paint_button(a.painter(), rect, g, Color32::from_rgb(48, 62, 89));
                     a.interact(rect, Id::new(("story-tool", title)), Sense::CLICK);
                     out.push((Target::Story(tool), rect));
+                }
+                if m.local.is_some() {
+                    return out;
                 }
                 let message = if !ui.ctrl.message.is_empty() {
                     ui.ctrl.message.clone()
@@ -567,7 +630,7 @@ pub(super) fn back_buttons(
         return (list, actions);
     }
     let mut pos = list.min;
-    if ctrl.external && d.marks.len() > 1 {
+    if ctrl.toolbar() && d.marks.len() > 1 {
         let prefix = a.painter().text(
             pos + EVec2::new(0., 4.),
             Align2::LEFT_TOP,
@@ -583,7 +646,7 @@ pub(super) fn back_buttons(
         .take(d.marks.len().saturating_sub(1))
         .enumerate()
     {
-        let title = if ctrl.external {
+        let title = if ctrl.toolbar() {
             (index + 1).to_string()
         } else {
             format!("回到 {} {node}", index + 1)

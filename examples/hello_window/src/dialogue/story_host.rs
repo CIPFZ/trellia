@@ -1,4 +1,4 @@
-//! UC-83、UC-84。示例内唯一会话、内存进度与有序交接。只有场景 Update 推进故事。
+//! UC-83、UC-84、UC-85。示例内唯一会话、进度与有序交接。只有场景 Update 推进故事。
 use std::{collections::BTreeSet, sync::Arc};
 
 use super::{
@@ -20,6 +20,9 @@ use trellia::{
 };
 
 mod admission;
+mod local;
+mod store;
+use local::{Disk, attach_local};
 #[cfg(test)]
 mod tests;
 
@@ -37,18 +40,20 @@ pub fn build_story_app(
     build_story_app_with(font, freeze, keyboard, Launch::Embedded)
 }
 
-/// 正式阅读示例的章节来源，仅使用进程内单槽。对应 UC-84。
+/// 阅读示例互斥的章节和进度槽来源。对应 UC-84、UC-85。
 pub enum Launch {
     /// 内置《雾里的回信》，与 [`build_story_app`] 等价。对应 UC-83。
     Embedded,
     /// 试读已编译的独立章节，宿主仍须检查全部文案。对应 UC-84。
     Preview(Arc<Chapter>),
+    /// 内置章的本地手动槽。仅接受用户指定的已有专用目录绝对路径。对应 UC-85。
+    Local(std::path::PathBuf),
 }
 
 impl Launch {
     fn prepare(self) -> Result<(Arc<Chapter>, bool), String> {
         match self {
-            Self::Embedded => Ok((
+            Self::Embedded | Self::Local(_) => Ok((
                 Arc::new(Chapter::from_ron(FOG).map_err(|e| e.to_string())?),
                 false,
             )),
@@ -60,19 +65,27 @@ impl Launch {
     }
 }
 
-/// 新建独立的阅读示例。复用传入的只读章节，不访问章节文件或已有存档。对应 UC-84。
+/// 新建独立的阅读示例。仅本地槽在启动时检查目录，始终从开篇开始。对应 UC-84、UC-85。
 ///
 /// # Errors
-/// 章节、显示限额、字体预检或会话初始化失败时，返回启动诊断。
+/// 目录、章节、显示限额、字体预检或会话初始化失败时，返回启动诊断。
 pub fn build_story_app_with(
     font: FontSource,
     freeze: bool,
     keyboard: KeyboardPolicy,
     launch: Launch,
 ) -> Result<App, String> {
+    let dir = match &launch {
+        Launch::Local(path) => Some(path.clone()),
+        _ => None,
+    };
     let (chapter, external) = launch.prepare()?;
     let mut required = String::from(story_ui::UI_TEXT);
     required.push_str("背景点击模拟步游戏按键旁白没有可跳过的已读对白没有保存的进度已停止跳过操作仍在等待阅读请求已达上限");
+    if dir.is_some() {
+        required.push_str(story_ui::LOCAL_TEXT);
+        required.push_str(local::MESSAGES);
+    }
     let font = if external {
         required.push_str("剧情试读进度仅本次有效已保存操作未完成0123456789");
         admission::font(&chapter, font, required)?
@@ -82,7 +95,7 @@ pub fn build_story_app_with(
         }
         BodyFont::load(font, &required).map_err(|e| e.to_string())?
     };
-    assemble_mode(
+    let mut app = assemble_mode(
         chapter,
         DialogueConfig {
             font: Some(font),
@@ -90,7 +103,11 @@ pub fn build_story_app_with(
             keyboard,
         },
         external,
-    )
+    )?;
+    if let Some(path) = dir {
+        attach_local(&mut app, &path)?;
+    }
+    Ok(app)
 }
 
 fn assemble_mode(
@@ -138,6 +155,7 @@ fn assemble_layer(
             kind: AudioKind::Ogg,
         });
     app.insert_resource(Host {
+        local: None,
         chapter,
         session,
         seen: BTreeSet::new(),
@@ -145,6 +163,7 @@ fn assemble_layer(
         bell,
         outbox: entry.events,
     });
+    add_ui_hook(&mut app, local::capture);
     add_ui_hook(&mut app, story_ui::capture);
     app.add_plugin(ScenePlugin::new(FieldScene))
         .add_system(Stage::Render, dispatch);
@@ -208,7 +227,38 @@ enum Slot {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LocalPhase {
+    Idle,
+    Busy,
+    List,
+    Preview {
+        generation: u64,
+        node: String,
+        text: String,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LocalView {
+    pub(super) phase: LocalPhase,
+    pub(super) generations: Vec<u64>,
+    pub(super) writable: bool,
+    pub(super) message: String,
+    pub(super) epoch: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LocalAction {
+    Save,
+    List,
+    Select(u64),
+    Confirm,
+    Cancel,
+}
+
 pub(super) struct StoryMailbox {
+    pub(super) local: Option<LocalView>,
+    pub(super) local_request: Option<LocalAction>,
+    closing: bool,
     pub(super) external: bool,
     binding: Binding,
     ticket: Ticket,
@@ -228,6 +278,9 @@ impl StoryMailbox {
         let binding = Binding::new();
         Self {
             external: false,
+            local: None,
+            local_request: None,
+            closing: false,
             binding: binding.clone(),
             ticket: view.ticket(),
             attempt: 0,
@@ -246,13 +299,18 @@ impl StoryMailbox {
         }
     }
     pub(super) fn blocked(&self) -> bool {
-        self.covered
+        self.covered || self.closing
     }
     pub(super) fn blocks_field_keys(&self) -> bool {
-        self.exclusive
+        self.exclusive || self.modal()
     }
     pub(super) fn submit(&mut self, op: Op) -> Result<Token, String> {
-        if self.blocked() || !matches!(self.slot, Slot::Idle) {
+        if self.blocked()
+            || self.modal()
+            || self.local_request.is_some()
+            || (self.local.is_some() && matches!(op, Op::Restore))
+            || !matches!(self.slot, Slot::Idle)
+        {
             return Err("操作仍在等待".into());
         }
         let Some(next) = self.attempt.checked_add(1) else {
@@ -299,7 +357,7 @@ impl StoryMailbox {
         Some(*reply)
     }
     pub(super) fn save(&mut self) {
-        self.save_requested = true
+        self.save_requested = self.local.is_none()
     }
     pub(super) fn skip(&self) -> Option<Token> {
         self.skipping.clone()
@@ -316,6 +374,7 @@ impl StoryMailbox {
 }
 
 struct Host {
+    local: Option<Disk>,
     chapter: Arc<Chapter>,
     session: Session,
     seen: BTreeSet<ReadKey>,
@@ -365,6 +424,7 @@ impl Host {
                     },
                 );
                 fresh.external = m.external;
+                fresh.local = m.local.take();
                 fresh.saved = m.saved.take();
                 *m = fresh;
                 return;
@@ -405,7 +465,9 @@ impl Host {
             }
             m.ready(key, reply);
         }
-        if std::mem::take(&mut m.save_requested) {
+        if let Some(local) = self.local.as_mut() {
+            local.step(m, &self.chapter, &mut self.session, &mut self.outbox);
+        } else if std::mem::take(&mut m.save_requested) {
             self.slot = Some(self.session.snapshot());
             m.saved = Some(self.session.view().point().node().to_owned());
         }
@@ -420,6 +482,10 @@ pub(super) fn choosing(world: &World) -> bool {
 }
 
 pub(super) fn update(world: &mut World) {
+    if world.resources.expect::<AppExit>().requested {
+        local::close(world);
+        return;
+    }
     if !world.resources.expect::<Input>().focused()
         || world.resources.expect::<StoryMailbox>().blocked()
     {
@@ -465,7 +531,7 @@ fn schedule(world: &mut World, ctx: &trellia::egui::Context) {
     if let Some(m) = world.resources.get::<StoryMailbox>()
         && !m.blocked()
         && world.resources.expect::<Input>().focused()
-        && (m.save_requested || !matches!(m.slot, Slot::Idle))
+        && (m.local_request.is_some() || m.save_requested || !matches!(m.slot, Slot::Idle))
     {
         ctx.request_repaint();
     }

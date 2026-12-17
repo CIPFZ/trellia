@@ -693,3 +693,6 @@ mod preview {
         assert_eq!(ui(&start(r#"("a",End)"#)).reader.ending(), Some("a"));
     }
 }
+
+#[path = "story_ui/local_tests.rs"]
+mod local_tests;

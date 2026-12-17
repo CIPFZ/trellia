@@ -123,7 +123,7 @@ impl Scene for FieldScene {
             .count() as u32;
         #[cfg(feature = "story")]
         let keys = if let Some(m) = world.resources.get::<story_host::StoryMailbox>() {
-            if m.history || m.blocked() {
+            if m.history || m.blocked() || m.modal() {
                 return;
             }
             if m.blocks_field_keys() { 0 } else { keys }

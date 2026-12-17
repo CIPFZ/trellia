@@ -1,6 +1,7 @@
 //! 运行：`cargo run -p hello_window --example dialogue -- [--font 路径[#索引]] [--live] [--shared-keys]`
 //!
 //! 编译 story 后用 `--story` 阅读内置章或用 `--story-file <章节.ron>` 试读本地章（UC-84）。
+//! 仅内置章可追加 `--save-dir <已有专用目录的绝对路径>` 启用本地手动槽（UC-85）。
 //! 两种入口不能混用，也不能与截图模式混用。
 //! 未指定字体时依次尝试环境变量 `TRELLIA_DIALOGUE_FONT` 与常见系统中文字体位置。
 //! `--live` 阅读时不冻结模拟；`--shared-keys` 让按键照常交给游戏，对话只用鼠标推进。
@@ -25,6 +26,7 @@ struct Options {
     capture: Option<PathBuf>,
     preview: Option<PathBuf>,
     story: bool,
+    save_dir: Option<PathBuf>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
@@ -35,12 +37,13 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Strin
         capture: None,
         preview: None,
         story: false,
+        save_dir: None,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let arg = arg.to_str().ok_or("未知参数")?;
         match arg {
-            "--story" | "--story-file" if !cfg!(feature = "story") => {
+            "--story" | "--story-file" | "--save-dir" if !cfg!(feature = "story") => {
                 return Err("请用 --features story 编译后再指定剧情入口".into());
             }
             "--story" if opts.story => return Err("--story 不能重复指定".into()),
@@ -48,7 +51,8 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Strin
             "--story-file" if opts.preview.is_some() => {
                 return Err("--story-file 不能重复指定".into());
             }
-            "--font" | "--capture" | "--story-file" => {
+            "--save-dir" if opts.save_dir.is_some() => return Err("--save-dir 不能重复指定".into()),
+            "--font" | "--capture" | "--story-file" | "--save-dir" => {
                 let value = args
                     .next()
                     .filter(|s| !s.is_empty() && !s.as_encoded_bytes().starts_with(b"--"))
@@ -58,6 +62,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Strin
                         opts.font = Some(value.into_string().map_err(|_| "字体路径必须为 Unicode")?)
                     }
                     "--capture" => opts.capture = Some(value.into()),
+                    "--save-dir" => opts.save_dir = Some(value.into()),
                     _ => opts.preview = Some(value.into()),
                 }
             }
@@ -71,6 +76,11 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Strin
     }
     if (opts.story || opts.preview.is_some()) && opts.capture.is_some() {
         return Err("剧情入口与 --capture 不能同时使用".into());
+    }
+    if let Some(dir) = &opts.save_dir
+        && (!opts.story || !dir.is_absolute())
+    {
+        return Err("--save-dir 仅与 --story 一起使用，需指定已有专用目录的绝对路径".into());
     }
     Ok(opts)
 }
@@ -94,6 +104,15 @@ fn build(opts: &Options) -> Result<trellia::prelude::App, String> {
             dialogue::FONT_ENV
         )
     })?;
+    #[cfg(feature = "story")]
+    if let Some(path) = &opts.save_dir {
+        return dialogue::build_story_app_with(
+            source,
+            opts.freeze,
+            opts.keyboard,
+            dialogue::Launch::Local(path.clone()),
+        );
+    }
     eprintln!(
         "dialogue: 正文字体 {}#{}",
         source.path.display(),
@@ -207,3 +226,51 @@ mod cli_tests {
 
 #[cfg(test)]
 mod story_file_cli_tests;
+
+#[cfg(test)]
+mod local_cli {
+    use super::*;
+
+    #[test]
+    fn p1_only_explicit_embedded_slot_takes_an_absolute_directory() {
+        let path = std::env::temp_dir().join("存档 空格");
+        for (before, after) in [
+            (vec!["--story", "--save-dir"], vec![]),
+            (
+                vec!["--save-dir"],
+                vec!["--story", "--live", "--shared-keys"],
+            ),
+        ] {
+            let args = before
+                .into_iter()
+                .map(Into::into)
+                .chain([path.clone().into_os_string()])
+                .chain(after.into_iter().map(Into::into));
+            let parsed = parse_args(args);
+            assert_eq!(parsed.is_ok(), cfg!(feature = "story"));
+            if let Ok(opts) = parsed {
+                assert_eq!(opts.save_dir, Some(path.clone()));
+            }
+        }
+        for args in [
+            "--story --save-dir",
+            "--story --save-dir .",
+            "--story --save-dir --font x",
+            "--save-dir PATH",
+            "--story-file fog.ron --save-dir PATH",
+            "--save-dir PATH --story-file fog.ron",
+            "--story --save-dir PATH --save-dir PATH",
+            "--story --save-dir PATH --capture x",
+        ] {
+            assert!(
+                parse_args(args.split_whitespace().map(|s| if s == "PATH" {
+                    path.clone().into_os_string()
+                } else {
+                    s.into()
+                }))
+                .is_err(),
+                "{args}"
+            );
+        }
+    }
+}

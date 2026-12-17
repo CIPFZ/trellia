@@ -261,10 +261,10 @@ impl DialogueUi {
             false
         }
     }
-    fn external(&self) -> bool {
+    fn toolbar(&self) -> bool {
         #[cfg(feature = "story")]
         {
-            self.ctrl.external
+            self.ctrl.toolbar()
         }
         #[cfg(not(feature = "story"))]
         {
@@ -273,7 +273,7 @@ impl DialogueUi {
     }
 
     fn compact(&self, geo: &Geometry) -> bool {
-        self.external() && geo.visible.width() < 520.
+        self.toolbar() && geo.visible.width() < 520.
     }
 
     fn dynamic(&self) -> bool {
@@ -427,11 +427,24 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
     let label_h = shaping::EguiMeasure::new(ctx, &label).line_height();
     let pitch = shaping::EguiMeasure::new(ctx, &body).pitch();
     let mut geo = geometry(&viewport, ppp, ui.settings.width, label_h, pitch);
+    #[cfg(feature = "story")]
+    if world
+        .resources
+        .get::<StoryMailbox>()
+        .is_some_and(|m| m.local.is_some())
+    {
+        geo.visible.min.y += story_ui::local::STATUS;
+    }
     // 窄窗为顶栏留出位置。先调整正文视口，再算分页与恢复锚点。
     if ui.compact(&geo) {
         let shift = (geo.visible.top() + 35. - geo.panel.top() - geo.pad).max(0.);
         geo.panel.min.y += shift;
         geo.text.min.y += shift;
+        #[cfg(feature = "story")]
+        if ui.ctrl.local.is_some() {
+            // 顶部另有两行存档状态。缩小说话人字号，保留正文和页脚。
+            geo.text.min.y = geo.panel.top() + geo.pad + 15.;
+        }
     }
     let sig = (ctx.content_rect(), ppp, geo, ui.fonts_gen);
     let stable = ui.sig == Some(sig);
@@ -508,7 +521,7 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
         let was_open = ui.ctrl.preferences;
         handle_input(ui, mailbox, ctx, stable, now);
         #[cfg(feature = "story")]
-        if ui.ctrl.preferences {
+        if ui.ctrl.preferences || ui.ctrl.modal() || ui.ctrl.storage.is_some() {
             ui.reader.pause();
         } else if was_open {
             ui.reader.interrupt(now);
@@ -524,7 +537,12 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
     // 4. 绘制并记录本遍的交互目标。
     ui.targets.clear();
     draw_panel(ui, ctx, &geo, &body, &label);
-    let show_choices = ui.reader.choice_visit().is_some()
+    #[cfg(feature = "story")]
+    let modal = ui.ctrl.modal();
+    #[cfg(not(feature = "story"))]
+    let modal = false;
+    let show_choices = !modal
+        && ui.reader.choice_visit().is_some()
         && matches!(ui.reader.phase(), Phase::Choice | Phase::Pending)
         && !ui.reader.history_open();
     draw_choices(ui, ctx, &geo, &label, ppp, show_choices);
@@ -545,11 +563,15 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
         }
     }
     #[cfg(feature = "story")]
-    if let Some(m) = world.resources.get::<StoryMailbox>() {
+    if !modal && let Some(m) = world.resources.get::<StoryMailbox>() {
         story_ui::tools(ui, ctx, &geo, &label, m);
     }
     draw_history(ui, ctx, &geo, &body, &label, &entries, ppp);
     draw_settings(ui, ctx, first, &geo);
+    #[cfg(feature = "story")]
+    if ui.ctrl.local.is_some() {
+        story_ui::local::draw(ui, ctx, &geo, &label);
+    }
     #[cfg(feature = "story")]
     if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
         m.history = ui.reader.history_open();
@@ -797,7 +819,10 @@ fn area<R>(
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (LayerId, R) {
     let out = egui::Area::new(Id::new(name))
-        .fade_in(name != "trellia-compact-settings")
+        .fade_in(!matches!(
+            name,
+            "trellia-compact-settings" | "trellia-local-menu" | "trellia-local-status"
+        ))
         .enabled(interactive)
         .interactable(interactive)
         .order(order)
@@ -858,6 +883,8 @@ fn draw_panel(
             // 键盘归属由宿主策略决定；其他控件（设置、编辑框）持有焦点时都不抢。
             let nobody = a.memory(|m| m.focused().is_none());
             let history = ui.reader.history_open();
+            #[cfg(feature = "story")]
+            let history = history || ui.ctrl.modal();
             let keep = !ui.blocked()
                 && match ui.keyboard {
                     KeyboardPolicy::Exclusive => true,
@@ -897,11 +924,18 @@ fn draw_panel(
             let separate = ui.compact(geo) && ui.reader.phase() == Phase::Choice;
             if !separate {
                 let speaker = ui.reader.speaker();
+                let speaker_font = label_font.clone();
+                #[cfg(feature = "story")]
+                let speaker_font = if ui.ctrl.local.is_some() && ui.compact(geo) {
+                    FontId::new(12., label.family.clone())
+                } else {
+                    speaker_font
+                };
                 painter.text(
                     Pos2::new(geo.panel.left() + geo.pad, geo.panel.top() + geo.pad),
                     Align2::LEFT_TOP,
                     speaker,
-                    label_font.clone(),
+                    speaker_font,
                     Color32::from_rgb(255, 210, 120),
                 );
                 // 正文：整段成排后按可见范围绘制，逐字只改变截断位置。
@@ -954,7 +988,7 @@ fn draw_panel(
             .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "历史"));
             let mut targets = vec![(Target::Body, geo.panel), (Target::HistoryOpen, hrect)];
             if let Some(ending) = ui.reader.ending() {
-                let text = if ui.external() {
+                let text = if ui.toolbar() {
                     "结局 · 重新开始".to_owned()
                 } else {
                     format!("结局 {ending} · 重新开始")
@@ -982,13 +1016,24 @@ fn draw_choices(
     show: bool,
 ) {
     let compact = ui.compact(geo);
+    // 本地存档常驻栏下，在 320×180 同时留出两项完整点击区域。
+    #[cfg(feature = "story")]
+    let dense = compact && ui.ctrl.local.is_some();
+    #[cfg(not(feature = "story"))]
+    let dense = false;
     let style = Style {
-        size: if compact { 16. } else { label.size * 1.1 },
+        size: if dense {
+            14.
+        } else if compact {
+            16.
+        } else {
+            label.size * 1.1
+        },
         ..label.clone()
     };
     let width = geo.panel.width().min(560.0);
     // 试读选项宽至少 240 点，为前缀与两侧留白合计至多 40 点。
-    let pad = if ui.external() {
+    let pad = if ui.toolbar() {
         geo.pad.min(14.)
     } else {
         geo.pad
@@ -1003,11 +1048,15 @@ fn draw_choices(
             let layout = ui.cache.for_text(key, option.1, strict, || {
                 shaping::build(ctx, &style, option.1, inner, f32::INFINITY)
             });
-            let h: f32 = layout.lines.iter().map(|l| l.pitch).sum::<f32>() + geo.pad;
+            let h = if dense && layout.lines.len() == 1 {
+                22.
+            } else {
+                layout.lines.iter().map(|l| l.pitch).sum::<f32>() + geo.pad
+            };
             boxes.push((option, layout, h));
         }
     }
-    let gap = (geo.pad * 0.6).max(4.0);
+    let gap = if dense { 2. } else { (geo.pad * 0.6).max(4.0) };
     let total: f32 =
         boxes.iter().map(|b| b.2).sum::<f32>() + gap * boxes.len().saturating_sub(1) as f32;
     let start = geo.visible.top()
@@ -1224,7 +1273,7 @@ fn draw_history(
             #[cfg(feature = "story")]
             let (list, actions) = story_ui::back_buttons(ctrl, a, list, actions, &label_font);
             #[cfg(feature = "story")]
-            let list = if ctrl.external {
+            let list = if ctrl.toolbar() {
                 let mut rect = list;
                 rect.min.y = (rect.min.y * ppp).ceil() / ppp;
                 rect.min.x = (rect.min.x * ppp).ceil() / ppp;
@@ -1268,7 +1317,7 @@ fn draw_history(
             }
             let mut list_ui = a.new_child(egui::UiBuilder::new().max_rect(list));
             #[cfg(feature = "story")]
-            if ctrl.external {
+            if ctrl.toolbar() {
                 scroll = scroll.min_scrolled_height(1.);
                 list_ui.set_clip_rect(list.intersect(a.clip_rect()));
             }
@@ -1357,7 +1406,7 @@ fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context, first: bool, _geo: &G
         w.checkbox(&mut s.prefs.instant, "立即显示");
         w.checkbox(&mut s.prefs.auto, "自动阅读");
     };
-    if ui.external() {
+    if ui.toolbar() {
         #[cfg(feature = "story")]
         if ui.ctrl.preferences && !ui.reader.history_open() {
             ui.targets
