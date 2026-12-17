@@ -1,10 +1,8 @@
-# trellia-story 章节校验与阅读会话
+# trellia-story 章节、会话与快照
 
-[最小示例](../../crates/trellia-story/README.md) · [UC-80](../../SPEC.md#29-叙事章节l21) · [UC-81](../../SPEC.md#210-叙事会话l22) · [章节规则](../story/architecture.md)
+[最小示例](../../crates/trellia-story/README.md) · [UC-80](../../SPEC.md#29-叙事章节l21) · [UC-81](../../SPEC.md#210-叙事会话l22) · [UC-82](../../SPEC.md#211-叙事快照l31) · [章节规则](../story/architecture.md)
 
-把一章 UTF-8 RON 交给 `Chapter::from_ron`。从文件读取时，应用可先限制为 256 KiB 加一字节，保留多出的一字节供库识别超限。应用负责记录文件名。成功后，从入口按选项 ID 查询后继，显示标签可以改写。
-
-诊断按 `code()` 分类。解析阶段可用 `position()` 标记从 1 起算的行列，此时可能还没有章节名。声明错误优先检查 `chapter()`、`node()` 和 `field()`。下例演示如何定位一条指向缺失节点的对白。
+把一章 UTF-8 RON 交给 `Chapter::from_ron`。从文件读取时，应用可先限制为 256 KiB 加一字节，保留多出的一字节供库识别超限。应用负责记录文件名。成功后，从入口按选项 ID 查询后继，显示标签可以改写。诊断按 `code()` 分类。解析阶段可用 `position()` 标记从 1 起算的行列，此时可能还没有章节名。声明错误优先检查 `chapter()`、`node()` 和 `field()`。下例演示如何定位一条指向缺失节点的对白。
 
 ```rust
 use trellia_story::Chapter;
@@ -46,3 +44,7 @@ assert_eq!(result.stop, Stop::End);
 ```
 
 `start` 和 `apply` 返回的 `events` 只处理一次。重排时读取视图，回溯用 `checkpoints()` 中保留的访问标识。改选会截掉旧分支，应用已合并的已读键继续保留。快进遇到 `Budget` 时需要新请求才会继续，`NoChange` 保留原票据。运行 `cargo run -p trellia-story --example session` 查看完整文字示例。
+
+## 静默恢复与改名
+
+用 `session.snapshot().encode()?` 获取格式 1 字节。宿主从文件最多读取 1 MiB 加一字节，再由 `Snapshot::decode(&chapter, &bytes)?` 校验。新开会话用 `Session::resume`，原位恢复用 `restore`，传入发起读取时取得的票据。成功后撤销旧回调、重新查询视图。已读资料由应用另存。节点或选项改名时，用 `migrate` 显式映射每个 ID，保留旧档直到新副本通过验证。运行 `cargo run -p trellia-story --example snapshot` 体验读回后改选。

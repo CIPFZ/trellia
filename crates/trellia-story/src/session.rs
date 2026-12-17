@@ -1,7 +1,8 @@
-//! UC-81。按访问代次定位，整条操作成功后才替换进度。
+//! UC-81、UC-82。按访问代次定位，整条操作成功后才替换进度。
 use crate::{Chapter, Point, history::History};
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
+mod restore;
 mod view;
 pub use view::{HistoryEntry, View};
 #[cfg(test)]
@@ -96,7 +97,7 @@ pub enum Event {
     Ending(String),
 }
 
-/// 阅读操作的停止原因。对应 UC-81。
+/// 阅读操作的停止原因。对应 UC-81、UC-82。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     /// 正常到达对白，含开篇。对应 UC-81。
@@ -107,6 +108,8 @@ pub enum Stop {
     End,
     /// 已回溯并更新访问代次。对应 UC-81。
     Back,
+    /// 已静默恢复快照，原票据与检查点均失效。对应 UC-82。
+    Restored,
     /// 快进后停在未读对白。对应 UC-81。
     Unread,
     /// 已越过八句，当前仍是已读对白。续批需要新请求。对应 UC-81。
@@ -115,7 +118,7 @@ pub enum Stop {
     NoChange,
 }
 
-/// 一次操作的返回值。持久内容通过新的视图查询。对应 UC-81。
+/// 一次操作的返回值。持久内容通过新的视图查询。对应 UC-81、UC-82。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commit {
     /// 仅成功确认整句时返回该句的已读键。对应 UC-81。
@@ -126,7 +129,7 @@ pub struct Commit {
     pub stop: Stop,
 }
 
-/// 阅读操作被拒绝的原因。拒绝时进度和票据均保持原值。对应 UC-81。
+/// 阅读操作被拒绝的原因。拒绝时进度和票据均保持原值。对应 UC-81、UC-82。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     /// 不属于本会话或对应的访问、序号已改变。对应 UC-81。
@@ -137,6 +140,8 @@ pub enum Fault {
     ExpiredCheckpoint,
     /// 访问代次或提交序号无法递增。对应 UC-81。
     Overflow,
+    /// 快照无效或与当前章节不匹配。对应 UC-82。
+    InvalidSnapshot,
 }
 
 impl fmt::Display for Fault {
@@ -145,13 +150,14 @@ impl fmt::Display for Fault {
             Self::StaleTicket => "阅读票据已失效",
             Self::InvalidAction => "当前等待点不接受此操作",
             Self::ExpiredCheckpoint => "回溯点已失效",
+            Self::InvalidSnapshot => "快照无效或与章节不匹配",
             Self::Overflow => "阅读计数已达上限",
         })
     }
 }
 impl std::error::Error for Fault {}
 
-/// 一个章节的独立阅读实例。可以与其他实例共享章节。对应 UC-81。
+/// 一个章节的独立阅读实例。可以与其他实例共享章节。对应 UC-81、UC-82。
 pub struct Session {
     chapter: Arc<Chapter>,
     owner: Owner,
