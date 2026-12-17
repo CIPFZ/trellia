@@ -2834,6 +2834,7 @@ dependencies = [
  "trellia-gfx",
  "trellia-headless",
  "trellia-scene",
+ "trellia-story",
 ]
 
 [[package]]

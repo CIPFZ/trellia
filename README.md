@@ -18,6 +18,7 @@ cargo run --locked --release --example lane_demo
 | 角色关节与单片段播放 | `cargo run --locked --release -p sprites --example character_demo` |
 | 纯文字章节遍历 | `cargo run --locked -p trellia-story --example chapter` |
 | 中文对话与选项 | `cargo run --locked --release -p hello_window --example dialogue` |
+| [内置章节、回溯与读档](docs/story/README.md) | `cargo run --locked --release -p hello_window --features story --example dialogue -- --story` |
 | 角色播放器（点击小狐狸挥手） | `cargo run --locked --release -p character_player -- play assets/demo/fox` |
 
 独立工具 [Trellia Animator](tools/animator/README.md) 可用 `cargo run --locked --release -p trellia-animator` 启动。

@@ -225,9 +225,16 @@ pub(crate) struct CacheStats {
     pub build_time: Duration,
 }
 
+struct Cached {
+    layout: Arc<Layout>,
+    bytes: usize,
+    used: u64,
+    source: Option<Arc<str>>,
+}
+
 /// 有字节上限的排版缓存，最久未用者先回收。
 pub(crate) struct LayoutCache {
-    map: HashMap<Key, (Arc<Layout>, usize, u64)>,
+    map: HashMap<Key, Cached>,
     clock: u64,
     cap: usize,
     /// 统计。
@@ -246,30 +253,68 @@ impl LayoutCache {
 
     /// 取得或重建排版。
     pub(crate) fn get(&mut self, key: Key, build: impl FnOnce() -> Layout) -> Arc<Layout> {
+        self.lookup(key, None, build)
+    }
+
+    // 章节文案按原文核对命中，超限项只由当前页面持有。
+    pub(crate) fn for_text(
+        &mut self,
+        key: Key,
+        text: &str,
+        strict: bool,
+        build: impl FnOnce() -> Layout,
+    ) -> Arc<Layout> {
+        if strict {
+            self.lookup(key, Some(text), build)
+        } else {
+            self.get(key, build)
+        }
+    }
+
+    fn lookup(
+        &mut self,
+        key: Key,
+        source: Option<&str>,
+        build: impl FnOnce() -> Layout,
+    ) -> Arc<Layout> {
         self.clock += 1;
-        if let Some((layout, _, used)) = self.map.get_mut(&key) {
-            *used = self.clock;
+        if let Some(c) = self.map.get_mut(&key)
+            && c.source.as_deref() == source
+        {
+            c.used = self.clock;
             self.stats.hits += 1;
-            return layout.clone();
+            return c.layout.clone();
         }
         let started = Instant::now();
         let layout = Arc::new(build());
         self.stats.build_time += started.elapsed();
         self.stats.builds += 1;
         let bytes = layout.heap_bytes() + size_of::<Layout>() + size_of::<Key>() + 32;
-        self.map.insert(key, (layout.clone(), bytes, self.clock));
+        let bytes = bytes + source.map_or(0, str::len);
+        if source.is_some() && bytes > self.cap {
+            return layout;
+        }
+        let entry = Cached {
+            layout: layout.clone(),
+            bytes,
+            used: self.clock,
+            source: source.map(Arc::from),
+        };
+        if let Some(prev) = self.map.insert(key, entry) {
+            self.stats.bytes -= prev.bytes;
+        }
         self.stats.bytes += bytes;
         while self.stats.bytes > self.cap && self.map.len() > 1 {
             let Some((&oldest, _)) = self
                 .map
                 .iter()
                 .filter(|(k, _)| **k != key)
-                .min_by_key(|(_, (_, _, used))| *used)
+                .min_by_key(|(_, c)| c.used)
             else {
                 break;
             };
-            if let Some((_, b, _)) = self.map.remove(&oldest) {
-                self.stats.bytes -= b;
+            if let Some(old) = self.map.remove(&oldest) {
+                self.stats.bytes -= old.bytes;
                 self.stats.evictions += 1;
             }
         }
@@ -388,5 +433,27 @@ mod tests {
         assert_eq!((small.len(), small.stats.evictions), (1, 1));
         assert_ne!(Key::new("甲", &s, 100.0, 50.0, 1.5, 1), a);
         assert_ne!(Key::new("甲", &s, 100.0, 50.0, 1.0, 2), a);
+    }
+}
+
+#[cfg(test)]
+mod admission {
+    use super::*;
+    #[test]
+    fn oversized_single_entry_remains_readable_without_residency() {
+        let text = "行\n".repeat(768) + "出口";
+        let mut cache = LayoutCache::new(65536);
+        let style = Style {
+            family: FontFamily::Proportional,
+            size: 24.,
+            spacing: 1.45,
+            color: Color32::WHITE,
+        };
+        let key = Key::new(&text, &style, 212., 128., 1., 1);
+        let active = cache.for_text(key, &text, true, || {
+            layout::layout(&text, 212., 128., &mut layout::Cells)
+        });
+        assert_eq!(&text[active.lines.last().unwrap().range.clone()], "出口");
+        assert_eq!((cache.len(), cache.stats.bytes), (0, 0));
     }
 }

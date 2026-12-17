@@ -227,6 +227,8 @@ def basic(report):
     import verify_animator
     import verify_g2
     import verify_tools
+    import verify_story
+    import verify_cases
     with report.task("self-test") as item:
         _, err = report.run(ROOT, *PY, "-m", "unittest", "discover", "-s", "scripts",
                             "-p", "test_verify*.py")
@@ -243,15 +245,21 @@ def basic(report):
     with report.task("documentation"):
         report.run(ROOT, "cargo", "doc", "--workspace", "--no-deps", "--frozen")
     verify_animator.check(report)
+    verify_tools.features(report)
+    with report.task("examples") as item:
+        packages = verify_cases.metadata(report, ROOT, ROOT/"target")
+        item["artifacts"] = verify_tools.check_examples(report, {}, packages)
     if os.name != "nt":
         with report.task("R1-R5"):
             out, _ = report.run(ROOT, "bash", "scripts/check_deps.sh")
             require("R1 ～ R5" in out, "缺少依赖检查结果")
     else:
         report.tasks.append(dict(name="R1-R5", status="NOT_REQUESTED", reason="Windows"))
+    return verify_story.check(report, packages)
 
 
-def compare(report, args, src):
+def compare(report, args, src, dialogue):
+    import verify_story
     import verify_cases as cases
     cache = ROOT/"target/verify-base"
     with report.task("metadata"):
@@ -269,12 +277,12 @@ def compare(report, args, src):
                   "+", len(change["added"]), "-", len(change["missing"]), flush=True)
             require(not change["missing_targets"] and not change["missing"],
                     f"缺失目标或测试：{change['missing_targets']} {change['missing'][:10]}")
+        verify_story.compare(report, src, old, mode, current, dialogue[mode])
         cases.replay(report, ROOT, args.base, mode, current)
     report.data["base_build_bytes"] = size(cache)
     import verify_tools as tools
-    tools.features(report)
-    with report.task("examples") as item:
-        item["artifacts"] = tools.check_examples(report, old, new)
+    with report.task("example-coverage"):
+        tools.preserve(tools.examples(old), tools.examples(new))
     with report.task("snippets") as item:
         item.update(tools.snippets(report, src, old, new))
     tools.portable(report)
@@ -315,7 +323,7 @@ def execute(report, args):
         return
     try:
         tools(report, ROOT, args.fetch)
-        basic(report)
+        dialogue = basic(report)
         with checkout(ROOT, args.base) as src:
             with report.task("baseline") as item:
                 require(report.data["rustc"] == report.run(src, "rustc", "-Vv")[0].strip()
@@ -324,7 +332,7 @@ def execute(report, args):
                 if args.fetch:
                     report.run(src, "cargo", "fetch", "--locked", extra={"CARGO_NET_OFFLINE": "false"})
                 item["temporary_bytes"] = size(src)
-            compare(report, args, src)
+            compare(report, args, src, dialogue)
             require(not git(src, "status", "--porcelain"), "执行改变了基线")
     finally:
         with report.task("integrity"):

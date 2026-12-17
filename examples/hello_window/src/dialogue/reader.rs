@@ -181,9 +181,35 @@ pub(crate) struct ReaderCounts {
     pub restored: u32,
 }
 
+/// UC-83 的完整展示内容。由宿主在投影时复制一次，控件只持有共享句柄。
+#[cfg(feature = "story")]
+#[derive(Clone, Debug)]
+pub(super) struct StoryPage {
+    pub visit: u64,
+    pub speaker: Option<Arc<str>>,
+    pub text: Option<Arc<str>>,
+    pub choices: Vec<(Arc<str>, Arc<str>)>,
+    pub ending: Option<String>,
+    pub leads_to_choice: bool,
+}
+
+/// 记录上一次阅读位置，临时重排不会改变下一次重排的起点。
+#[derive(Clone, Copy, Debug)]
+struct Position {
+    anchor: usize,
+    after_turn: bool,
+    phase: Phase,
+}
 /// 阅读状态。保存当前句、页、已显示字素、焦点和计时余量（K3“哪一层保存什么”）。
 #[derive(Debug)]
 pub(crate) struct Reader {
+    position: Option<Position>,
+    #[cfg(feature = "story")]
+    story: Option<Arc<StoryPage>>,
+    #[cfg(feature = "story")]
+    pub(super) request: Option<trellia::story::Action>,
+    #[cfg(feature = "story")]
+    pending: bool,
     line: Option<Line>,
     choices: Option<Choices>,
     layout: Arc<Layout>,
@@ -210,6 +236,13 @@ impl Reader {
     /// 空阅读器。
     pub fn new(prefs: Prefs) -> Self {
         Self {
+            position: None,
+            #[cfg(feature = "story")]
+            story: None,
+            #[cfg(feature = "story")]
+            request: None,
+            #[cfg(feature = "story")]
+            pending: false,
             line: None,
             choices: None,
             layout: Arc::default(),
@@ -235,6 +268,10 @@ impl Reader {
 
     /// 当前阶段。
     pub fn phase(&self) -> Phase {
+        #[cfg(feature = "story")]
+        if self.pending {
+            return Phase::Pending;
+        }
         self.phase
     }
     /// 当前句。
@@ -244,6 +281,84 @@ impl Reader {
     /// 当前选项。
     pub fn choices(&self) -> Option<&Choices> {
         self.choices.as_ref()
+    }
+    pub(super) fn text(&self) -> Option<Arc<str>> {
+        #[cfg(feature = "story")]
+        if let Some(s) = &self.story {
+            return s.text.clone();
+        }
+        self.line().map(|l| Arc::from(l.text.as_str()))
+    }
+    pub(super) fn speaker(&self) -> &str {
+        #[cfg(feature = "story")]
+        if let Some(s) = &self.story {
+            return if s.text.is_some() {
+                s.speaker.as_deref().unwrap_or("旁白")
+            } else {
+                ""
+            };
+        }
+        self.line().map_or("", |l| l.speaker.unwrap_or("旁白"))
+    }
+    pub(super) fn choice_visit(&self) -> Option<u64> {
+        #[cfg(feature = "story")]
+        if let Some(s) = &self.story {
+            return (!s.choices.is_empty()).then_some(s.visit);
+        }
+        self.choices().map(|c| c.visit)
+    }
+    pub(super) fn options(&self) -> Vec<(&str, &str)> {
+        #[cfg(feature = "story")]
+        if let Some(s) = &self.story {
+            return s
+                .choices
+                .iter()
+                .map(|(id, label)| (id.as_ref(), label.as_ref()))
+                .collect();
+        }
+        self.choices().map_or_else(Vec::new, |c| {
+            c.options.iter().map(|o| (o.id, o.label)).collect()
+        })
+    }
+
+    #[cfg(feature = "story")]
+    pub(super) fn show(&mut self, page: Arc<StoryPage>, layout: Arc<Layout>) {
+        self.pending = false;
+        self.request = None;
+        self.position = None;
+        self.history = false;
+        self.layout = layout;
+        self.focus = 0;
+        self.story = Some(page.clone());
+        self.page = 0;
+        if page.ending.is_some() || !page.choices.is_empty() {
+            self.prefs.auto = false;
+            self.page = self.layout.pages.len().saturating_sub(1);
+            self.shown = self.page_total();
+            self.phase = if page.ending.is_some() {
+                Phase::Ended
+            } else {
+                Phase::Choice
+            };
+        } else {
+            self.start_page(0);
+        }
+    }
+    #[cfg(feature = "story")]
+    pub(super) fn wait(&mut self) {
+        self.pending = true;
+        self.clock.pause();
+    }
+    #[cfg(feature = "story")]
+    pub(super) fn reject(&mut self) {
+        self.pending = false;
+        self.request = None;
+        self.prefs.auto = false;
+        self.counts.restored += 1;
+    }
+    #[cfg(feature = "story")]
+    pub(super) fn pause(&mut self) {
+        self.clock.pause();
     }
     /// 当前页下标。
     pub fn page(&self) -> usize {
@@ -266,7 +381,11 @@ impl Reader {
         self.history
     }
     /// 结局。
-    pub fn ending(&self) -> Option<&'static str> {
+    pub fn ending(&self) -> Option<&str> {
+        #[cfg(feature = "story")]
+        if let Some(s) = &self.story {
+            return s.ending.as_deref();
+        }
         self.ending
     }
     /// 偏好。
@@ -303,6 +422,7 @@ impl Reader {
     }
 
     fn set_full(&mut self, at: Duration) {
+        self.position = None;
         self.shown = self.page_total();
         self.phase = Phase::Full;
         self.full_at = at;
@@ -310,6 +430,7 @@ impl Reader {
 
     /// 应用交付内容。新对白废弃旧页、旧计时和旧选项。
     pub fn deliver(&mut self, delivery: Delivery, layout: impl FnOnce(&str) -> Arc<Layout>) {
+        self.position = None;
         match delivery {
             Delivery::Line(line) => {
                 self.layout = layout(&line.text);
@@ -341,10 +462,28 @@ impl Reader {
 
     /// 字号或宽度变化后换用新排版，以已显示的最后一个完整字素定位（K3）。
     pub fn relayout(&mut self, layout: Arc<Layout>) {
-        let anchor = self.anchor();
-        let was = self.phase;
+        let previous = self.position.unwrap_or_else(|| Position {
+            anchor: self.anchor(),
+            after_turn: self.phase == Phase::Reveal && self.shown == 0 && self.page > 0,
+            phase: self.phase,
+        });
+        let anchor = previous.anchor;
+        let was = previous.phase;
         self.layout = layout;
-        let (page, shown) = self.layout.locate(anchor);
+        let (mut page, mut shown) = self.layout.locate(anchor);
+        if previous.after_turn
+            && self
+                .layout
+                .pages
+                .get(page + 1)
+                .is_some_and(|p| p.source.start == anchor)
+        {
+            page += 1;
+            shown = 0;
+        }
+        if matches!(was, Phase::Choice | Phase::Ended) {
+            page = self.layout.pages.len().saturating_sub(1);
+        }
         self.page = page;
         match was {
             Phase::Reveal | Phase::Full => {
@@ -357,6 +496,7 @@ impl Reader {
             }
             _ => self.shown = self.page_total(),
         }
+        self.position = Some(previous);
     }
 
     /// 确认（鼠标、回车、空格）。按处理前的状态决定行为。
@@ -365,7 +505,8 @@ impl Reader {
             self.counts.ignored += 1;
             return;
         }
-        match self.phase {
+        self.position = None;
+        match self.phase() {
             Phase::Reveal => {
                 self.set_full(self.clock.elapsed());
                 self.counts.completes += 1;
@@ -377,11 +518,21 @@ impl Reader {
     }
 
     fn turn(&mut self) {
+        self.position = None;
         if self.page + 1 < self.layout.pages.len() {
             self.page += 1;
             self.start_page(0);
             self.counts.page_turns += 1;
-        } else if let Some(line) = &self.line {
+            return;
+        }
+        #[cfg(feature = "story")]
+        if self.story.is_some() {
+            self.request = Some(trellia::story::Action::Advance);
+            self.wait();
+            self.counts.advances += 1;
+            return;
+        }
+        if let Some(line) = &self.line {
             self.seq += 1;
             self.intents.push(Intent {
                 point: line.id,
@@ -396,8 +547,18 @@ impl Reader {
 
     /// 选择第 `index` 个选项。只在等待选择时有效。
     pub fn select(&mut self, index: usize) {
-        if self.history || self.phase != Phase::Choice {
+        if self.history || self.phase() != Phase::Choice {
             self.counts.ignored += 1;
+            return;
+        }
+        #[cfg(feature = "story")]
+        if let Some(page) = &self.story {
+            if let Some((id, _)) = page.choices.get(index) {
+                self.request = Some(trellia::story::Action::Choose(id.to_string()));
+                self.focus = index;
+                self.wait();
+                self.counts.choices += 1;
+            }
             return;
         }
         let Some(choices) = &self.choices else {
@@ -420,8 +581,8 @@ impl Reader {
 
     /// 移动选项焦点，循环。
     pub fn move_focus(&mut self, forward: bool) {
-        let n = self.choices.as_ref().map_or(0, |c| c.options.len());
-        if self.phase != Phase::Choice || n == 0 || self.history {
+        let n = self.options().len();
+        if self.phase() != Phase::Choice || n == 0 || self.history {
             return;
         }
         self.focus = if forward {
@@ -493,6 +654,10 @@ impl Reader {
 
     fn auto_allowed(&self) -> bool {
         let last = self.page + 1 >= self.layout.pages.len();
+        #[cfg(feature = "story")]
+        if let Some(s) = &self.story {
+            return self.prefs.auto && !(last && s.leads_to_choice);
+        }
         self.prefs.auto && !(last && self.line.as_ref().is_some_and(|l| l.leads_to_choice))
     }
 
@@ -511,6 +676,9 @@ impl Reader {
         if self.phase == Phase::Reveal {
             let total = self.page_total();
             let shown = self.shown_at(t).min(total);
+            if shown > self.shown {
+                self.position = None;
+            }
             self.shown = self.shown.max(shown);
             if self.shown >= total {
                 let at = self.time_of(total);
@@ -802,5 +970,32 @@ mod tests {
             ..r.prefs()
         });
         assert_eq!((r.shown(), r.phase()), (10, Phase::Full));
+    }
+}
+
+#[cfg(test)]
+mod page_side {
+    use super::super::layout::{Cells, layout};
+    use super::*;
+    #[test]
+    fn zero_progress_after_turn_survives_reflow() {
+        let text = "一二三四";
+        let mut reader = Reader::new(Prefs::default());
+        reader.deliver(
+            Delivery::Line(Line {
+                id: "A",
+                visit: 1,
+                speaker: None,
+                text: text.into(),
+                leads_to_choice: false,
+            }),
+            |s| Arc::new(layout(s, 2., 1., &mut Cells)),
+        );
+        reader.confirm();
+        reader.relayout(Arc::new(layout(text, 2., 1., &mut Cells)));
+        assert_eq!((reader.page(), reader.phase()), (0, Phase::Full));
+        reader.confirm();
+        reader.relayout(Arc::new(layout(text, 2., 1., &mut Cells)));
+        assert_eq!((reader.page(), reader.shown()), (1, 0));
     }
 }

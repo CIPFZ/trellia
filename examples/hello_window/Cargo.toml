@@ -21,5 +21,8 @@ trellia = { workspace = true, features = ["egui"] }
 # 扩展字素切分（ADR-034）。与 epaint 共用 Cargo.lock 中的同一版本。
 unicode-segmentation = "1.13.3"
 
+[features]
+story = ["trellia/story"]
+
 [lints]
 workspace = true

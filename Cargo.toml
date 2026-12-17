@@ -17,6 +17,7 @@ trellia-assets = { path = "crates/trellia-assets" }
 trellia-gfx = { path = "crates/trellia-gfx" }
 trellia-audio = { path = "crates/trellia-audio" }
 trellia-scene = { path = "crates/trellia-scene" }
+trellia-story = { path = "crates/trellia-story" }
 trellia-devtools = { path = "crates/trellia-devtools" }
 trellia-egui = { path = "crates/trellia-egui" }
 trellia-headless = { path = "crates/trellia-headless" }
