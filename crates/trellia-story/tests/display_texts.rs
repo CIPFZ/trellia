@@ -50,3 +50,41 @@ fn fog_preflight_has_every_label_speaker_and_line_once() {
         ]
     );
 }
+
+#[test]
+fn display_fields_preserve_ownership_and_match_flat_order() {
+    use trellia_story::{
+        DisplayField,
+        FieldKind::{Body, Label, Speaker},
+    };
+    let input = r#"(format:1, work:"w", version:"r1", chapter:"c", start:"C",
+        vars:[("open",Bool(false))], nodes:[
+          ("Z",Line(speaker:"甲",text:"\u{96fe}",next:"E")),
+          ("C",Choice(options:[
+            (id:"z",label:"同",when:Eq("open",Bool(true)),next:"Z"),
+            (id:"a",label:"同",next:"D")])),
+          ("D",Line(speaker:"",text:"乙",next:"E")), ("E",End)])"#;
+    let c = Chapter::from_ron(input.as_bytes()).unwrap();
+    let fields: Vec<_> = c
+        .display_fields()
+        .map(
+            |DisplayField {
+                 node,
+                 kind,
+                 option,
+                 text,
+             }| (node, kind, option, text),
+        )
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("C", Label, Some("z"), "同"),
+            ("C", Label, Some("a"), "同"),
+            ("D", Body, None, "乙"),
+            ("Z", Speaker, None, "甲"),
+            ("Z", Body, None, "雾")
+        ]
+    );
+    assert!(c.display_texts().eq(fields.iter().map(|f| f.3)));
+}

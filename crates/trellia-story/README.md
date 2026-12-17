@@ -16,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
           ("harbor", End),
         ])"#;
     let chapter = Chapter::from_ron(bytes)?;
+    assert_eq!(chapter.display_fields().next().unwrap().option, Some("again"));
     assert_eq!(chapter.display_texts().collect::<Vec<_>>(), ["Wait", "Board"]);
     let desk = chapter.entry();
     assert_eq!(desk.choose("again").unwrap().node(), "desk");
