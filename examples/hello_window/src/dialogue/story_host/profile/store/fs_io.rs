@@ -202,6 +202,14 @@ pub(super) fn read(p: &Path, max: usize) -> Result<(File, Vec<u8>)> {
     }
     Ok((f, b))
 }
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // 最后一个持有者退出时显式解锁，避免子进程临时继承的描述符延长独占。
+        // 若系统拒绝解锁，仍由 File 关闭句柄，下一次打开仍须成功取得独占。
+        let _ = self.file.unlock();
+    }
+}
+
 impl Lease {
     pub(super) fn check(&self, path: &Path) -> Result<()> {
         let actual = by_handle(&self.file, false)?;

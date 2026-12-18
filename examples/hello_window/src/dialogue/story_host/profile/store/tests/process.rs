@@ -262,3 +262,21 @@ fn l6_kill_before_after_link_and_during_maintenance() {
         assert!(!root.join(TEMP).exists());
     }
 }
+
+#[test]
+fn l5_last_lease_releases_lock_despite_duplicate_handle() {
+    let dir = sandbox("duplicate-lock");
+    let (ch, b) = fixture();
+    let (store, initial) = create(&dir, ch.clone(), b).unwrap();
+    let lease = store.lease();
+    // 模拟启动其他进程时短暂继承的描述符。它没有资料访问凭据。
+    let duplicate = lease.file.try_clone().unwrap();
+    drop(store);
+    assert_eq!(Store::open(&dir, ch.clone()).unwrap_err(), Error::Busy);
+    drop(lease);
+    let (reopened, current) = Store::open(&dir, ch.clone()).unwrap();
+    assert_eq!(current, initial);
+    drop(duplicate);
+    assert_eq!(Store::open(&dir, ch).unwrap_err(), Error::Busy);
+    assert_eq!(reopened.verify().unwrap(), initial);
+}
