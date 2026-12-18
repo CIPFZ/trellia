@@ -9,7 +9,8 @@
 //!
 //! 可选 story 模式接入 trellia-story（UC-83、UC-84），提供进程内保存、恢复、回溯与跳过。
 //! 试读模式只使用启动时校验的独立章，存读与已读均不跨窗口。
-//! 不负责文件存档、配音、角色动画、编辑器、通用 UI 框架和输入法编辑控件。
+//! 内置章可使用手动存档槽（UC-85）或独立的本地游戏资料（UC-86），两者目录和进度互不共用。
+//! 不负责跨设备同步、配音、角色动画、编辑器、通用 UI 框架和输入法编辑控件。
 
 mod font;
 mod layout;
@@ -20,7 +21,7 @@ mod story;
 #[cfg(feature = "story")]
 mod story_host;
 #[cfg(feature = "story")]
-pub use story_host::{Launch, build_story_app, build_story_app_with};
+pub use story_host::{Launch, build_game_profile_app, build_story_app, build_story_app_with};
 mod widget;
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! UC-83、UC-84、UC-85。示例内唯一会话、进度与有序交接。只有场景 Update 推进故事。
+//! UC-83、UC-84、UC-85、UC-86。示例内唯一会话、进度与有序交接。只有场景 Update 推进故事。
 use std::{collections::BTreeSet, sync::Arc};
 
 use super::{
@@ -21,6 +21,9 @@ use trellia::{
 
 mod admission;
 mod local;
+pub(super) mod profile;
+pub use profile::build_game_profile_app;
+pub(super) use profile::{ProfileCmd, ProfilePhase, ProfileView};
 mod store;
 use local::{Disk, attach_local};
 #[cfg(test)]
@@ -256,6 +259,9 @@ pub(super) enum LocalAction {
 }
 
 pub(super) struct StoryMailbox {
+    pub(super) profile: Option<ProfileView>,
+    pub(super) profile_modal: bool,
+    bridge: profile::Bridge,
     pub(super) local: Option<LocalView>,
     pub(super) local_request: Option<LocalAction>,
     closing: bool,
@@ -277,6 +283,9 @@ impl StoryMailbox {
     pub(super) fn new(view: View<'_>, keyboard: KeyboardPolicy) -> Self {
         let binding = Binding::new();
         Self {
+            profile: None,
+            profile_modal: false,
+            bridge: profile::Bridge::default(),
             external: false,
             local: None,
             local_request: None,
@@ -305,7 +314,8 @@ impl StoryMailbox {
         self.exclusive || self.modal()
     }
     pub(super) fn submit(&mut self, op: Op) -> Result<Token, String> {
-        if self.blocked()
+        if self.profile.is_some()
+            || self.blocked()
             || self.modal()
             || self.local_request.is_some()
             || (self.local.is_some() && matches!(op, Op::Restore))
@@ -357,7 +367,7 @@ impl StoryMailbox {
         Some(*reply)
     }
     pub(super) fn save(&mut self) {
-        self.save_requested = self.local.is_none()
+        self.save_requested = self.local.is_none() && self.profile.is_none()
     }
     pub(super) fn skip(&self) -> Option<Token> {
         self.skipping.clone()
@@ -367,6 +377,9 @@ impl StoryMailbox {
             return;
         }
         self.skipping = None;
+        if self.profile.is_some() {
+            self.profile_revoke();
+        }
         if let Slot::Request(key, Op::Apply(Action::SkipRead)) = &self.slot {
             self.ready(key.clone(), Reply::Reject("已停止跳过".into()));
         }
@@ -475,6 +488,9 @@ impl Host {
 }
 
 pub(super) fn choosing(world: &World) -> bool {
+    if let Some(choice) = profile::stable_choice(world) {
+        return choice;
+    }
     world
         .resources
         .get::<Host>()
@@ -482,6 +498,9 @@ pub(super) fn choosing(world: &World) -> bool {
 }
 
 pub(super) fn update(world: &mut World) {
+    if profile::update(world) {
+        return;
+    }
     if world.resources.expect::<AppExit>().requested {
         local::close(world);
         return;
@@ -499,12 +518,14 @@ pub(super) fn update(world: &mut World) {
 }
 
 pub(super) fn cover(world: &mut World, covered: bool) {
+    profile::cover(world, covered);
     if let Some(m) = world.resources.get_mut::<StoryMailbox>() {
         m.covered = covered;
         m.resumed |= !covered;
     }
 }
 pub(super) fn exit(world: &mut World) {
+    profile::close(world);
     world.resources.remove::<Host>();
     world.resources.remove::<StoryMailbox>();
 }
@@ -528,6 +549,7 @@ fn dispatch(world: &mut World) {
     }
 }
 fn schedule(world: &mut World, ctx: &trellia::egui::Context) {
+    profile::schedule(world, ctx);
     if let Some(m) = world.resources.get::<StoryMailbox>()
         && !m.blocked()
         && world.resources.expect::<Input>().focused()

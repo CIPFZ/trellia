@@ -10,6 +10,8 @@
 
 **重启后继续阅读。** 给内置章节指定 `--story --save-dir <专用目录绝对路径>`。保存后重新启动相同命令，在读档列表中选择版本并确认。详见[本地手动存档](local-slot.md)。
 
+**自动续读和点亮引路灯。** 单独用 `--game-profile <另一专用目录的绝对路径>`。首次打开空目录时确认新建，之后打开同一目录自动继续。详见[游戏资料和书签](game-profile.md#使用方法)。
+
 **试读自己的章节。** 将上面命令末尾的 `--story` 替换为 `--story-file "我的章节.ron"`。每次启动都从头开始，窗口关闭后进度与已读记录消失。详见[运行方法与快捷键](../../examples/hello_window/README.md#试读本地章节)及 [ADR-043 的显示限额](../decisions/ADR-043-story-file.md#外部显示限额)。
 
 **先试读《雾里的回信》。** 在工作区根目录运行 `cargo run --locked -p trellia-story --example chapter`。默认沿第一条可用分支走到结局。要试读赶路路线，在命令后追加 `-- leave bottle`。这个[纯文字示例](../../crates/trellia-story/examples/chapter.rs)从 RON 构造只读章节，按稳定标识查询分支。可用接口见[章节库](../../crates/trellia-story/README.md)。

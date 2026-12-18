@@ -446,6 +446,15 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
             geo.text.min.y = geo.panel.top() + geo.pad + 15.;
         }
     }
+    #[cfg(feature = "story")]
+    let profile = world
+        .resources
+        .get::<StoryMailbox>()
+        .is_some_and(|m| m.profile.is_some());
+    #[cfg(feature = "story")]
+    if profile {
+        story_ui::profile::reserve(&mut geo);
+    }
     let sig = (ctx.content_rect(), ppp, geo, ui.fonts_gen);
     let stable = ui.sig == Some(sig);
     if !stable {
@@ -454,7 +463,18 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
     let fonts_gen = ui.fonts_gen;
     let (tw, th) = (geo.text.width(), geo.text.height());
     let key_of = |text: &str| LayoutKey::new(text, &body, tw, th, ppp, fonts_gen);
-    let build = |text: &str| shaping::build(ctx, &body, text, tw, th);
+    let build = |text: &str| {
+        #[cfg(feature = "story")]
+        if profile {
+            return super::layout::profile_layout(
+                text,
+                tw,
+                th,
+                &mut shaping::EguiMeasure::new(ctx, &body),
+            );
+        }
+        shaping::build(ctx, &body, text, tw, th)
+    };
 
     let strict = ui.dynamic();
     // 1. 本外帧首次就绪：处理隐藏中断、同步时钟、应用交付。
@@ -514,6 +534,13 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
             ui.trunc = None;
             ui.bump_generation();
         }
+    }
+    #[cfg(feature = "story")]
+    if profile && let Some(m) = world.resources.get_mut::<StoryMailbox>() {
+        story_ui::profile::run(ui, m, ctx, &geo, first, stable, now);
+        ui.sig = Some(sig);
+        schedule(ui, mailbox, ctx);
+        return;
     }
     // 3. 输入按处理前的状态解释，再推进时钟。
     if first {
@@ -577,6 +604,10 @@ fn run(ui: &mut DialogueUi, mailbox: &mut Mailbox, world: &mut World, ctx: &egui
         m.history = ui.reader.history_open();
     }
     ui.sig = Some(sig);
+    schedule(ui, mailbox, ctx);
+}
+
+fn schedule(ui: &mut DialogueUi, mailbox: &mut Mailbox, ctx: &egui::Context) {
     if ui.blocked() {
         ui.targets.clear();
         return;
@@ -831,7 +862,10 @@ fn area<R>(
     let out = egui::Area::new(Id::new(name))
         .fade_in(!matches!(
             name,
-            "trellia-compact-settings" | "trellia-local-menu" | "trellia-local-status"
+            "trellia-profile"
+                | "trellia-compact-settings"
+                | "trellia-local-menu"
+                | "trellia-local-status"
         ))
         .enabled(interactive)
         .interactable(interactive)
@@ -973,6 +1007,8 @@ fn draw_panel(
             let footer = geo.panel.bottom() - geo.pad;
             let pages = ui.reader.layout().pages.len().max(1);
             let hint = match ui.reader.phase() {
+                #[cfg(feature = "story")]
+                Phase::Full if ui.ctrl.profile.s5() && ui.reader.page() + 1 == pages => "",
                 Phase::Full if ui.reader.page() + 1 < pages => "▼ 下一页",
                 Phase::Full => "▼ 继续",
                 Phase::Choice => "请选择",
@@ -986,6 +1022,10 @@ fn draw_panel(
                 label_font.clone(),
                 Color32::from_gray(200),
             );
+            #[cfg(feature = "story")]
+            if ui.ctrl.profile.confirming(ui) {
+                return Vec::new();
+            }
             let top = footer - geo.label - 8.0;
             let at = Pos2::new(geo.panel.left() + geo.pad, top);
             let (hrect, hgalley) = button_rect(&painter, "历史", &label_font, at);
@@ -1414,6 +1454,10 @@ fn draw_settings(ui: &mut DialogueUi, ctx: &egui::Context, first: bool, _geo: &G
         );
         w.add(egui::Slider::new(&mut s.prefs.cps, 5..=80).text("字/秒"));
         w.checkbox(&mut s.prefs.instant, "立即显示");
+        #[cfg(feature = "story")]
+        if ui.ctrl.profile.s5() {
+            return;
+        }
         w.checkbox(&mut s.prefs.auto, "自动阅读");
     };
     if ui.toolbar() {

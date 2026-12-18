@@ -1,6 +1,8 @@
-"""ADR-042、UC-83 H4。三平台分别检查门面、原消费者及启用功能的测试身份。"""
+"""ADR-042、ADR-048、UC-83 H4、UC-86 L9。三平台分别检查门面、原消费者及启用功能的测试身份。"""
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 from verify import require
@@ -22,13 +24,78 @@ LEGACY = {
 REQUIRED = {
     LIB + "/dialogue::widget::story_ui::tests::h2_restore_retained_text_and_reject_stale_press",
     LIB + "/dialogue::story_host::tests::round_trip_via_ui",
+    DIALOGUE + "/tests::uc86_profile_entry",
+    LIB + "/dialogue::story_host::profile::tests::uc86_confirm_and_resume",
 }
+
+
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+WINDOWS = "x86_64-pc-windows-msvc"
+PROFILE = {"rand", "getrandom", "rand_core", "winapi-util", "windows-link", "windows-sys"}
+
+
+def profile_files(root, example, lock):
+    # metadata 已展开继承。兼容 Python 3.9，仅接受这四条规范的单行声明，避免把注释、
+    # 其他表或多行字符串当成真正的 workspace 继承。TOML 语义仍由 Cargo 校验。
+    def declarations(text, section):
+        require('"""' not in text and "'''" not in text, "资料依赖清单不接受多行字符串")
+        lines = [line.strip() for line in text.splitlines()]
+        require(lines.count(section) == 1, f"缺少声明表 {section}")
+        rows = set()
+        for line in lines[lines.index(section)+1:]:
+            if line.startswith("["):
+                break
+            rows.add(line)
+        return rows
+
+    require({'rand = { version = "0.10.3", default-features = false, features = ["std"] }',
+             'winapi-util = "0.1.11"'} <= declarations(root, "[workspace.dependencies]"),
+            "资料依赖工作区声明异常")
+    require('rand = { workspace = true, optional = true, features = ["sys_rng"] }'
+            in declarations(example, "[dependencies]") and
+            'winapi-util = { workspace = true, optional = true }'
+            in declarations(example, "[target.'cfg(windows)'.dependencies]"), "示例未按 ADR-048 继承依赖")
+
+    # ADR-048 基线的 365 个外部包。只汇总 Cargo 生成的身份和校验值，不固化边的顺序。
+    ids = re.findall(r'^name = ".+"\nversion = ".+"\nsource = ".+"\nchecksum = ".+"$', lock, re.M)
+    digest = hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()
+    require(len(ids) == lock.count("\nsource = ") and
+            digest == "102f4a85bc8202006f9b182440d088495e666147404ba61ee44e1b70fa5ea998",
+            f"锁定包版本、来源或校验值变化 {digest}")
+
+
+def profile_edges(packages, local):
+    example = local[EXAMPLE]
+    require(example["features"] == {"story": ["trellia/story", "dep:rand", "dep:winapi-util"]},
+            "示例 story 转发或默认值异常")
+    require(sorted(d["name"] for d in example["dependencies"]) ==
+            ["rand", FACADE, "unicode-segmentation", "winapi-util"], "示例直接依赖异常")
+    expected = {
+        (EXAMPLE, "rand"): ("^0.10.3", None, True, False, ["std", "sys_rng"]),
+        (EXAMPLE, "winapi-util"): ("^0.1.11", "cfg(windows)", True, True, []),
+        ("trellia-core", "rand"): ("^0.10.3", None, False, False, ["std"]),
+    }
+    for pkg in packages:
+        for dep in pkg["dependencies"]:
+            name = dep["name"]
+            if name not in PROFILE:
+                continue
+            key = pkg["name"], name
+            require(key in expected and pkg is local[key[0]], f"未授权或重复的资料依赖 {key}")
+            require(dep["kind"] is None and dep["rename"] is None and not dep.get("path")
+                    and dep["source"] == REGISTRY and dep.get("registry") is None
+                    and (dep.get("req"), dep["target"], dep["optional"], dep["uses_default_features"],
+                         dep["features"]) == expected.pop(key), f"资料依赖来源、目标或功能异常 {key}")
+            require(all(not flag.startswith((name+"/", name+"?/"))
+                        for flags in pkg["features"].values() for flag in flags), f"越权转发 {name}")
+    require(not expected, f"缺少资料依赖 {sorted(expected)}")
 
 
 def facade(root, packages):
     """metadata --no-deps 保留别名、开发依赖和当前平台未激活的声明。"""
     local = {}
-    for name, folder in ((STORY, "crates"), (FACADE, "crates"), (EXAMPLE, "examples")):
+    for name, folder in ((STORY, "crates"), (FACADE, "crates"), ("trellia-core", "crates"),
+                         (EXAMPLE, "examples")):
         found = [p for p in packages if p["name"] == name]
         require(len(found) == 1, f"缺失或重复的包 {name}")
         pkg = local[name] = found[0]
@@ -40,7 +107,10 @@ def facade(root, packages):
         "default": ["egui", "devtools"], "devtools": ["dep:trellia-devtools"],
         "egui": ["dep:trellia-egui", "dep:anyhow"], "story": ["dep:trellia-story"]},
         "门面功能或默认值异常")
-    require(local[EXAMPLE]["features"] == {"story": ["trellia/story"]}, "示例应仅显式转发 story")
+    profile_edges(packages, local)
+    profile_files((root/"Cargo.toml").read_text(encoding="utf8"),
+                  (root/"examples"/EXAMPLE/"Cargo.toml").read_text(encoding="utf8"),
+                  (root/"Cargo.lock").read_text(encoding="utf8"))
 
     edges = []
     for pkg in packages:
@@ -102,7 +172,102 @@ def consumer(report, rows, example, enabled):
         invisible(report.current["commands"][-1]["code"], err)
 
 
+# ADR-048 批准前关闭 story 的正常依赖图。按包和版本合并 Cargo 重复行，排除路径差异。
+BASELINES = {
+    "aarch64-apple-darwin": "11beaa9e0472dfbde7fdb7e59b77af320f25fc7ed07dd9332724ddc2fde66850",
+    "x86_64-apple-darwin": "1e637401f41f529db9f8b32ace7aea40145b4f899bf6dacc9bb9f630c739a54f",
+    "x86_64-unknown-linux-gnu": "6c337480465e26ac4143ae479a7a7722405ff71423dda23cb9609dac0104bdfb",
+    WINDOWS: "8142ef6f7c44bc0d2e0af460ffac8ea2d629562cc391cb3dfc4e633cd168edf1",
+}
+
+
+def normal_graph(tree):
+    graph = {}
+    for line in tree.splitlines():
+        row = re.fullmatch(r"([\w-]+ v\d+\.\d+\.\d+[\w+.-]*)(?: \(.*\))?(?: ([^ ]*))?",
+                           line.removesuffix(" (*)"))
+        require(row, f"无法解析正常依赖 {line}")
+        key, features = row.groups()
+        graph.setdefault(key, set()).update(features.split(",") if features else [])
+    require(graph, "正常依赖图为空")
+    return graph
+
+
+def story_delta(before, after, example, windows):
+    expected = dict(before)
+    expected["trellia v0.1.0"] = before["trellia v0.1.0"] | {"story"}
+    expected["trellia-story v0.1.0"] = set()
+    require(before.get("rand v0.10.3") == {"alloc", "std"}
+            and "winapi-util v0.1.11" not in before and "getrandom v0.4.3" not in before,
+            "story 关闭时已引入资料依赖")
+    if example:
+        expected["hello_window v0.1.0"] = {"story"}
+        expected["rand v0.10.3"] = {"alloc", "std", "sys_rng"}
+        expected["getrandom v0.4.3"] = {"std", "sys_rng"}
+        if windows:
+            expected["winapi-util v0.1.11"] = set()
+            expected["windows-sys v0.61.2"] = before["windows-sys v0.61.2"] | {
+                "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"}
+    diff = [key for key in expected.keys() | after.keys() if expected.get(key) != after.get(key)]
+    require(not diff, f"story 正常依赖或功能变化 {sorted(diff)}")
+
+
+def profile_artifacts(rows, graph):
+    # 与宿主实际链接的库交叉核对，防止仅凭包名放行同名补丁或错误版本。
+    expected = {REGISTRY + "#" + key.replace(" v", "@"): flags for key, flags in graph.items()
+                if key.split()[0] in PROFILE}
+    actual = {}
+    for row in rows:
+        target = row["target"]
+        if "lib" in target["kind"] and target["name"] in {n.replace("-", "_") for n in PROFILE}:
+            actual.setdefault(row["package_id"], set()).update(row["features"])
+    require(actual == expected, f"资料依赖构建来源或功能异常 {actual}")
+
+
+def resolved_profile(meta, graph, enabled, windows):
+    packages = {p["id"]: p for p in meta["packages"]}
+    keys = set()
+    for p in packages.values():
+        key = p["name"] + " v" + p["version"]
+        require(key not in keys and (p["id"] in meta["workspace_members"] or p["source"] == REGISTRY),
+                f"重复或异常解析来源 {key}")
+        keys.add(key)
+    require(graph.keys() <= keys, f"缺少正常依赖来源 {sorted(graph.keys() - keys)}")
+    nodes = [n for n in meta["resolve"]["nodes"] if packages[n["id"]]["name"] == EXAMPLE]
+    require(len(nodes) == 1, "示例解析节点缺失或重复")
+    deps = [packages[d["pkg"]]["name"] for d in nodes[0]["deps"]]
+    expected = [FACADE, "unicode-segmentation"]
+    if enabled:
+        expected.append("rand")
+        if windows:
+            expected.append("winapi-util")
+    require(sorted(deps) == sorted(expected), f"目标实际启用的示例依赖异常 {deps}")
+
+
+def target_graphs(report):
+    # 沿用 verify.py 的锁定预取。跨目标只检查解析结果，不要求交叉编译器。
+    for target, baseline in BASELINES.items():
+        with report.task("dialogue-tree-" + target):
+            for enabled in (False, True):
+                flags = ["--features", "hello_window/story"] if enabled else []
+                tree, _ = report.run(report.root, "cargo", "tree", "--frozen", "-p", EXAMPLE,
+                                     "--target", target, "-e", "normal", "--prefix", "none",
+                                     "--format", "{p} {f}", *flags)
+                graph = normal_graph(tree)
+                meta, _ = report.run(report.root, "cargo", "metadata", "--frozen", "--format-version=1",
+                                     "--filter-platform", target, *flags)
+                resolved_profile(json.loads(meta), graph, enabled, target == WINDOWS)
+                if enabled:
+                    story_delta(previous, graph, True, target == WINDOWS)
+                else:
+                    data = json.dumps({k: sorted(v) for k, v in graph.items()}, sort_keys=True)
+                    digest = hashlib.sha256(data.encode()).hexdigest()
+                    require(digest == baseline, f"{target} 关闭 story 的依赖基线变化 {digest}")
+                    previous = graph
+
+
 def matrix(report):
+    target_graphs(report)
     for mode in ("default", "none", "egui", "devtools", "dialogue"):
         example = mode == "dialogue"
         package = EXAMPLE if example else FACADE
@@ -131,8 +296,10 @@ def matrix(report):
                             "dialogue 产物不可执行")
                 consumer(report, rows, example, enabled)
                 tree, _ = report.run(report.root, "cargo", "tree", *flags, "-e", "normal",
-                                     "--prefix", "none", "--format", "{p}")
-                names = {line.split()[0] for line in tree.splitlines() if line.strip()}
+                                     "--prefix", "none", "--format", "{p} {f}")
+                graph = normal_graph(tree)
+                profile_artifacts(rows, graph)
+                names = {key.split()[0] for key in graph}
                 item["normal"] = sorted(names)
                 require({package, FACADE} <= names and (STORY in names) == enabled, "story 依赖异常")
                 for dep in ("trellia-egui", "eframe", "rodio"):
@@ -141,9 +308,9 @@ def matrix(report):
                 require(("trellia-devtools" in names) == (mode in ("default", "devtools")),
                         "调试工具功能异常")
                 if enabled:
-                    require(names == previous | {STORY}, "story 改变了原正常依赖集合")
+                    story_delta(previous, graph, example, os.name == "nt")
                 else:
-                    previous = names
+                    previous = graph
 
 
 def preserve_tests(legacy, enabled):

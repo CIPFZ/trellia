@@ -15,7 +15,7 @@ pub(super) fn attach_local(app: &mut App, path: &Path) -> Result<(), String> {
     let mailbox = resources
         .get_mut::<StoryMailbox>()
         .ok_or("host 缺少阅读界面")?;
-    if mailbox.external || mailbox.local.is_some() {
+    if mailbox.external || mailbox.local.is_some() || mailbox.profile.is_some() {
         return Err("host 仅内置章可启用本地存档".into());
     }
     let (store, listing) =
@@ -65,9 +65,11 @@ pub(super) fn capture(world: &mut World, ctx: &Context) {
 
 impl StoryMailbox {
     pub(in crate::dialogue) fn modal(&self) -> bool {
-        self.local
-            .as_ref()
-            .is_some_and(|s| s.phase != LocalPhase::Idle)
+        self.profile_blocking()
+            || self
+                .local
+                .as_ref()
+                .is_some_and(|s| s.phase != LocalPhase::Idle)
             || self.local_request.is_some()
     }
     pub(in crate::dialogue) fn local_action(&mut self, action: LocalAction) -> bool {
