@@ -407,6 +407,19 @@ impl Temp<'_> {
     fn owned(&self) -> bool {
         self.store.directory().is_ok() && meta(&self.path).is_ok_and(|m| key(&m) == self.key)
     }
+    fn finish(&mut self, result: Result<()>) -> Result<bool> {
+        // 清理失败可能覆盖原错误。先让所有槽持有者记住缺失的写入能力。
+        if result == Err(Error::ReadOnly) {
+            self.store.disable();
+        }
+        let temp_left = !self.cleanup();
+        match result {
+            Ok(()) => Ok(temp_left),
+            Err(Error::Unconfirmed(n)) if temp_left => Err(Error::UnconfirmedCleanup(n)),
+            Err(_) if temp_left => Err(Error::Cleanup),
+            Err(e) => Err(e),
+        }
+    }
     fn cleanup(&mut self) -> bool {
         self.armed = false;
         self.owned() && fs::remove_file(&self.path).is_ok()
@@ -480,8 +493,8 @@ impl Store {
             armed: true,
         };
         let link = || -> Result<()> {
-            file.write_all(plan)?;
-            file.sync_all()?;
+            file.write_all(plan).map_err(write_error)?;
+            file.sync_all().map_err(write_error)?;
             drop(file);
             decode(&temp.path, chapter, Some(plan))?;
             listing.temps.push(token);
@@ -506,19 +519,12 @@ impl Store {
             })
         };
         let result = link();
-        let temp_left = !temp.cleanup();
+        let temp_left = temp.finish(result)?;
         let uncertain = if temp_left {
             Error::UnconfirmedCleanup(generation)
         } else {
             Error::Unconfirmed(generation)
         };
-        if let Err(e) = result {
-            return Err(match e {
-                Error::Unconfirmed(_) => uncertain,
-                _ if temp_left => Error::Cleanup,
-                _ => e,
-            });
-        }
         // 发布后任何失败都不能报“未保存”。锁持续到重读正式名及目录确认结束。
         decode(&final_name, chapter, Some(plan)).map_err(|_| uncertain)?;
         let listing = self.scan().map_err(|_| uncertain)?;

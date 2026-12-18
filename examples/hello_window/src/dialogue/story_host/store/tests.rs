@@ -283,3 +283,41 @@ fn p3_directory_changes_before_first_lock_never_create_a_lock() {
         assert!(!dir.0.join(LOCK).exists());
     }
 }
+
+#[test]
+fn p6_cleanup_warning_does_not_restore_missing_write_capability() {
+    use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, StorageFull, TimedOut, Unsupported};
+    for (kind, permanent) in [
+        (Unsupported, true),
+        (ReadOnlyFilesystem, true),
+        (PermissionDenied, true),
+        (StorageFull, false),
+        (TimedOut, false),
+    ] {
+        let scratch = Scratch::new();
+        let (store, before) = Store::open(&scratch.0).unwrap();
+        let worker = store.clone();
+        // 临时名已消失，清理无法确认。检查上层只收到 Cleanup 时槽仍记住禁写。
+        let mut temp = Temp {
+            store: &worker,
+            path: scratch.0.join(temporary(1)),
+            key: worker.key,
+            armed: true,
+        };
+        let failure = write_error(kind.into());
+        assert_eq!(
+            failure,
+            if permanent {
+                Error::ReadOnly
+            } else {
+                Error::Unavailable
+            }
+        );
+        assert_eq!(temp.finish(Err(failure)), Err(Error::Cleanup));
+        assert_eq!(
+            store.scan().unwrap().writable,
+            before.writable && !permanent
+        );
+        assert!(!scratch.0.join(LOCK).exists());
+    }
+}
