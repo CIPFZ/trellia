@@ -6,6 +6,9 @@ use crate::dialogue::{
 };
 use trellia::story::{Action, CheckpointId, View};
 
+#[path = "story_ui/profile.rs"]
+pub(super) mod profile;
+pub(in crate::dialogue) use profile::{PROFILE_TEXT, profile_visible};
 #[path = "story_ui/local.rs"]
 pub(super) mod local;
 use crate::dialogue::story_host::{LocalAction, LocalPhase, LocalView};
@@ -115,10 +118,13 @@ pub(in crate::dialogue) enum Tool {
     Confirm,
     Cancel,
     Restart,
+    Reopen,
+    Exit,
 }
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) profile: profile::State,
     pub(super) external: bool,
     pub(super) local: Option<LocalView>,
     pub(super) storage: Option<LocalAction>,
@@ -149,14 +155,14 @@ impl Controls {
             .is_some_and(|v| v.phase != LocalPhase::Idle)
     }
     pub(super) fn toolbar(&self) -> bool {
-        self.external || self.local.is_some()
+        self.external || self.local.is_some() || self.profile.active()
     }
 
     pub(super) fn review_title(&self) -> Option<String> {
         if !self.review {
             return None;
         }
-        if self.external {
+        if self.external || self.profile.active() {
             return Some("回看".into());
         }
         let (id, revision) = self.display.as_ref()?.source.as_ref()?;
@@ -173,6 +179,7 @@ pub(in crate::dialogue) fn capture(world: &mut World, ctx: &egui::Context) {
         return;
     };
     let external = m.external;
+    let profile = m.profile.is_some();
     let run = m.skip();
     let blocked = m.blocked() || !ctx.input(|i| i.focused);
     let reset = world
@@ -183,6 +190,9 @@ pub(in crate::dialogue) fn capture(world: &mut World, ctx: &egui::Context) {
         return;
     };
     ui.ctrl.live = true;
+    if profile {
+        profile::capture(ui, ctx, blocked || reset);
+    }
     ui.ctrl.external = external;
     let events = ctx.input(|i| i.events.clone());
     ui.ctrl.ignore_keys =
@@ -271,6 +281,9 @@ pub(super) fn receive(
     build: &impl Fn(&str) -> Layout,
 ) {
     let restored = local::receive(ui, m, now);
+    if let Some(v) = m.profile.clone() {
+        profile::receive(ui, v);
+    }
     if std::mem::take(&mut m.resumed) {
         ui.ctrl.events.clear();
         ui.clear_hits();
@@ -301,8 +314,16 @@ pub(super) fn receive(
         Reply::Sync(d) => (d, true),
         Reply::Commit {
             display, rebound, ..
-        } => (display, rebound),
+        } => {
+            if ui.ctrl.profile.active() {
+                ui.ctrl.profile.new_lamp = m.take_lamp();
+            }
+            (display, rebound)
+        }
         Reply::Reject(message) => {
+            if ui.ctrl.profile.active() && message == "已取消确认" {
+                ui.ctrl.profile.dismissed = true;
+            }
             ui.ctrl.message = if ui.ctrl.external {
                 "操作未完成".into()
             } else {
@@ -314,6 +335,7 @@ pub(super) fn receive(
             return;
         }
     };
+    ui.ctrl.profile.dismissed = false;
     let page = display.page.clone();
     ui.ctrl.display = Some(Arc::new(display));
     ui.ctrl.review = false;
@@ -326,7 +348,7 @@ pub(super) fn receive(
         _ => Arc::default(),
     };
     ui.trunc = None;
-    if rebound || !page.choices.is_empty() || page.ending.is_some() {
+    if ui.ctrl.profile.s5() || rebound || !page.choices.is_empty() || page.ending.is_some() {
         ui.settings.prefs.auto = false;
         ui.reader.set_prefs(ui.settings.prefs);
     }
@@ -679,3 +701,7 @@ pub(super) fn back_buttons(
     }
     (list, actions)
 }
+
+#[cfg(test)]
+#[path = "story_ui/profile_tests.rs"]
+mod profile_tests;

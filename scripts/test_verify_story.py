@@ -1,7 +1,8 @@
-"""UC-83 H4。门面、旧调用和按功能独立的测试证据。"""
+"""UC-83 H4、UC-86 L9。门面、旧调用和按功能独立的测试证据。"""
 from copy import deepcopy
 from pathlib import Path
 import json
+import subprocess
 import unittest
 
 import verify_story as story
@@ -23,12 +24,72 @@ def packages():
                      egui=["dep:trellia-egui", "dep:anyhow"], devtools=["dep:trellia-devtools"],
                      story=["dep:trellia-story"])
     facade["dependencies"].append(edge("trellia-story", True, []))
-    example = package("hello_window", "examples", story=["trellia/story"])
+    example = package("hello_window", "examples", story=["trellia/story", "dep:rand", "dep:winapi-util"])
     example["dependencies"].append(edge("trellia", False, ["egui"]))
-    return [facade, example, package("trellia-story", "crates"), package("another", "examples")]
+    rand = dict(name="rand", req="^0.10.3", features=["std", "sys_rng"], target=None,
+                source="registry+https://github.com/rust-lang/crates.io-index", registry=None,
+                rename=None, optional=True, kind=None, uses_default_features=False)
+    example["dependencies"].extend([
+        rand,
+        dict(rand, name="winapi-util", req="^0.1.11", features=[], target="cfg(windows)",
+             uses_default_features=True),
+        dict(rand, name="unicode-segmentation", req="^1.13.3", features=[], optional=False,
+             uses_default_features=True),
+    ])
+    core = package("trellia-core", "crates")
+    core["dependencies"].append(dict(rand, optional=False, features=["std"]))
+    return [facade, example, package("trellia-story", "crates"), package("another", "examples"), core]
 
 
 class Admission(unittest.TestCase):
+    def test_uc86_story_activates_only_profile_dependencies(self):
+        meta = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--frozen", "--no-deps", "--format-version", "1"]))
+        example = next(p for p in meta["packages"] if p["name"] == "hello_window")
+        self.assertEqual(example["features"], {"story": ["trellia/story", "dep:rand", "dep:winapi-util"]})
+        self.assertEqual(sorted((d["name"], d["target"]) for d in example["dependencies"] if d["optional"]),
+                         [("rand", None), ("winapi-util", "cfg(windows)")])
+
+    def test_profile_edges(self):
+        for index, target in [(1, "cfg(unix)"), (2, None), (2, 'cfg(all(windows, target_arch = "x86"))')]:
+            for change in (dict(rename="alias"), dict(kind="build"), dict(kind="dev"), dict(target=target),
+                           dict(optional=False), dict(path="local"), dict(registry="mirror"),
+                           dict(source="git+url"), dict(req="*"), dict(features=["thread_rng"]),
+                           dict(uses_default_features=index == 1)):
+                pkgs = packages()
+                pkgs[1]["dependencies"][index].update(change)
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    story.facade(Path.cwd(), pkgs)
+        for change in (
+            lambda p: p[1]["dependencies"].pop(1),
+            lambda p: p[1]["dependencies"].pop(2),
+            lambda p: p[1]["dependencies"].append(p[1]["dependencies"][1]),
+            lambda p: p[3]["dependencies"].append(dict(p[1]["dependencies"][2], kind="dev")),
+            lambda p: p[1].update(manifest_path=p[3]["manifest_path"]),
+            lambda p: p[1]["features"].update(extra=["dep:rand"]),
+            lambda p: p[4]["features"].update(other=["rand?/sys_rng"]),
+            lambda p: p[4]["dependencies"][0].update(features=["std", "sys_rng"]),
+        ):
+            pkgs = packages()
+            change(pkgs)
+            with self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
+
+    def test_profile_inheritance_and_checksum(self):
+        root = Path("Cargo.toml").read_text(encoding="utf8")
+        example = Path("examples/hello_window/Cargo.toml").read_text(encoding="utf8")
+        lock = Path("Cargo.lock").read_text(encoding="utf8")
+        story.profile_files(root, example, lock)
+        for change in (
+            (root.replace('["std"]', '["std", "sys_rng"]'), example, lock),
+            (root, example.replace("rand = { workspace = true", 'rand = { version = "0.10.3"'), lock),
+            (root, example.replace("winapi-util = { workspace = true", 'winapi-util = { version = "0.1.11"'), lock),
+            (root, example, lock.replace("c2a7b1c03c876122", "0000000000000000")),
+            (root, example, lock.replace("0.10.3", "0.10.4")),
+        ):
+            with self.assertRaises(ValueError):
+                story.profile_files(*change)
+
     def test_one_optional_edge(self):
         story.facade(Path.cwd(), packages())
         for change in (dict(rename="alias"), dict(kind="dev"), dict(kind="build"),
@@ -87,3 +148,47 @@ class Admission(unittest.TestCase):
             del partial[key]
             with self.assertRaises(ValueError):
                 story.preserve_tests(legacy, partial)
+
+
+class ProfileGraph(unittest.TestCase):
+    def test_versions_features_and_repetitions(self):
+        tree = "rand v0.10.3 alloc,std\nrand v0.10.3 alloc,std (*)\nrand v0.9.1 "
+        self.assertEqual(story.normal_graph(tree), {"rand v0.10.3": {"alloc", "std"}, "rand v0.9.1": set()})
+        for text in ("", "rand", "rand v0.10.3 std extra"):
+            with self.assertRaises(ValueError):
+                story.normal_graph(text)
+
+    def test_profile_delta(self):
+        before = {"hello_window v0.1.0": set(), "trellia v0.1.0": {"egui"},
+                  "rand v0.10.3": {"alloc", "std"}, "windows-sys v0.61.2": {"Win32"},
+                  "windows-sys v0.52.0": {"Win32"}}
+        after = {**before, "hello_window v0.1.0": {"story"}, "trellia v0.1.0": {"egui", "story"},
+                 "trellia-story v0.1.0": set(), "getrandom v0.4.3": {"std", "sys_rng"},
+                 "rand v0.10.3": {"alloc", "std", "sys_rng"}, "winapi-util v0.1.11": set(),
+                 "windows-sys v0.61.2": {"Win32", "Win32_Storage", "Win32_Storage_FileSystem",
+                                       "Win32_System_SystemInformation"}}
+        story.story_delta(before, after, True, True)
+        for change in (
+            lambda g: g.pop("winapi-util v0.1.11"),
+            lambda g: g.update({"rand v0.10.4": set()}),
+            lambda g: g["rand v0.10.3"].add("thread_rng"),
+            lambda g: g["windows-sys v0.52.0"].add("Win32_Storage"),
+            lambda g: g["windows-sys v0.61.2"].remove("Win32"),
+        ):
+            wrong = deepcopy(after)
+            change(wrong)
+            with self.assertRaises(ValueError):
+                story.story_delta(before, wrong, True, True)
+        for example in (False, True):
+            with self.assertRaises(ValueError):
+                story.story_delta(before, after, example, False)
+
+    def test_artifact_source_and_features(self):
+        graph = {"rand v0.10.3": {"alloc", "std"}}
+        row = dict(package_id="registry+https://github.com/rust-lang/crates.io-index#rand@0.10.3",
+                   features=["alloc", "std"], target=dict(kind=["lib"], name="rand"))
+        story.profile_artifacts([row], graph)
+        for rows in ([], [dict(row, package_id="path+file:///shadow#rand@0.10.3")],
+                     [dict(row, features=["alloc", "std", "sys_rng"])]):
+            with self.assertRaises(ValueError):
+                story.profile_artifacts(rows, graph)

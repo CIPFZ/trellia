@@ -327,6 +327,64 @@ pub(crate) fn layout(text: &str, max_width: f32, max_height: f32, m: &mut impl M
     out
 }
 
+/// UC-86。仅资料入口修整短尾。保持字节范围，所有改行都按实际字体重新测量。
+#[cfg(feature = "story")]
+pub(super) fn profile_layout(text: &str, width: f32, height: f32, m: &mut impl Measure) -> Layout {
+    let mut out = layout(text, width, height, m);
+    let [.., prev, last] = out.pages.as_mut_slice() else {
+        return out;
+    };
+    if last.lines.len() != 1 || last.graphemes > 4 {
+        return out;
+    }
+    let i = last.lines.start;
+    let a = &out.lines[i - 1];
+    let b = &out.lines[i];
+    if a.range.end != b.range.start {
+        return out;
+    }
+    if prev.lines.len() > 1 && a.pitch + b.pitch <= height {
+        let n = a.safe.last().map_or(0, |s| s.graphemes);
+        prev.graphemes -= n;
+        last.graphemes += n;
+        prev.lines.end -= 1;
+        last.lines.start -= 1;
+        prev.source.end = out.lines[i - 2].range.end;
+        last.source.start = a.range.start;
+    } else if prev.lines.len() == 1 {
+        let start = a.range.start;
+        let end = b.range.end;
+        let gs = graphemes_of(&text[start..end]);
+        // 优先在中间合法断开，两个片段都比原短尾长才值得改。
+        let mut cuts: Vec<_> = (1..gs.len())
+            .filter(|&n| {
+                n.min(gs.len() - n) > last.graphemes as usize && can_break(gs[n - 1], gs[n])
+            })
+            .collect();
+        cuts.sort_by_key(|&n| n.abs_diff(gs.len() - n));
+        for n in cuts {
+            let mid = start + gs[..n].iter().map(|g| g.len()).sum::<usize>();
+            let mut pair = Layout::default();
+            push_line(text, 0, start..mid, false, m, &mut pair);
+            push_line(text, 0, mid..end, false, m, &mut pair);
+            out.measures += pair.measures;
+            if pair
+                .lines
+                .iter()
+                .all(|l| l.width <= width && l.pitch <= height)
+            {
+                out.lines.splice(i - 1..=i, pair.lines);
+                prev.source.end = mid;
+                last.source.start = mid;
+                prev.graphemes = n as u32;
+                last.graphemes = (gs.len() - n) as u32;
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// 固定度量：每个字素一格宽，行距 1，所有字素边界都安全。用于隔离断行规则（K2 表）。
 #[cfg(test)]
 pub(crate) struct Cells;

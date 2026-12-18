@@ -39,6 +39,7 @@ rodio = { version = "0.23.0", default-features = false, features = ["playback", 
 ron = "0.12.2"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
+winapi-util = "0.1.11"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -999,6 +999,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+ "rand_core",
 ]
 
 [[package]]
@@ -1169,8 +1170,10 @@ dependencies = [
 name = "hello_window"
 version = "0.1.0"
 dependencies = [
+ "rand",
  "trellia",
  "unicode-segmentation",
+ "winapi-util",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ cargo metadata --format-version 1 --no-deps >"$metadata"
 
 python3 -B - "$metadata" <<'PY'
 import json
+from pathlib import Path
 import subprocess
 import sys
 
@@ -56,7 +57,8 @@ EXAMPLE_ALLOWED = ({"trellia", "trellia-animation"} | FRAMEWORK | BACKENDS | COM
 # 逐示例的人工授权例外，只作用于所列示例（AGENT.md 3.3）
 EXAMPLE_EXTRA = {
     # ADR-034：对话框示例直接依赖扩展字素切分
-    "hello_window": ({"unicode-segmentation"}, "ADR-034"),
+    # ADR-048：仅 story 在 Windows 的句柄适配。完整声明（含 dev）由 story_dependencies 检查。
+    "hello_window": ({"unicode-segmentation", "winapi-util"}, "ADR-034/ADR-048"),
 }
 
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -67,7 +69,7 @@ try:
     story_dependencies(meta)
     story_tree(subprocess.check_output(STORY_TREE, encoding="utf-8"))
 except ValueError as exc:
-    violations.append(f"{STORY}: {exc} (ADR-041)")
+    violations.append(f"{STORY}: {exc} (ADR-041/042/048)")
 checked = 0
 for pkg in meta["packages"]:
     name = pkg["name"]
@@ -81,7 +83,7 @@ for pkg in meta["packages"]:
         allowed, rule = ALLOWED[name]
     elif "/examples/" in manifest:
         allowed, rule = EXAMPLE_ALLOWED
-        if name in EXAMPLE_EXTRA:
+        if name in EXAMPLE_EXTRA and Path(manifest).resolve() == Path(meta["workspace_root"])/"examples"/name/"Cargo.toml":
             extra, extra_rule = EXAMPLE_EXTRA[name]
             allowed, rule = allowed | extra, f"{rule}/{extra_rule}"
     else:
