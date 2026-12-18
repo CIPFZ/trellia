@@ -556,3 +556,5 @@ fn f2_preview_charges_repeated_bytes_but_counts_each_scalar_once() {
     unique.push("x".into());
     assert!(admit(&unique).unwrap_err().starts_with("display scalars "));
 }
+
+mod local;
