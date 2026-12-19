@@ -1,4 +1,4 @@
-//! B1 输入回归和 B2 egui 回放（UC-20、UC-40～42、UC-74）。
+//! B1 输入回归和 B2 egui 回放（UC-20、UC-40～42、UC-74、UC-87）。
 #![forbid(unsafe_code)]
 
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
@@ -56,6 +56,7 @@ struct Probe {
     focused: bool,
     text: String,
     clicks: usize,
+    space_down: bool,
     pointer_down: bool,
     pointer_released: bool,
     pointer_hover: Option<Pos2>,
@@ -69,6 +70,7 @@ fn probe(world: &mut World, ctx: &egui::Context) {
     let p = world.resources.expect_mut::<Probe>();
     p.passes += 1;
     p.time = ctx.input(|i| i.time);
+    p.space_down = ctx.input(|i| i.key_down(egui::Key::Space));
     p.pointer_down = ctx.input(|i| i.pointer.any_down());
     p.pointer_released = ctx.input(|i| i.pointer.any_released());
     p.pointer_hover = ctx.pointer_hover_pos();
@@ -1030,7 +1032,11 @@ fn ui_hold_survives_idle_direct_frame_and_confirms_once() {
 
 #[test]
 fn direct_cancel_resets_egui_without_release_and_allows_a_new_ui_click() {
-    for cancel in [InputEvent::Focused(false), InputEvent::PointerGone] {
+    for cancel in [
+        InputEvent::Focused(false),
+        InputEvent::PointerGone,
+        InputEvent::CancelHeld,
+    ] {
         let mut r = hold_ui_button();
         direct(&mut r, vec![cancel]);
         assert!(!state(&r).pointer_down && !state(&r).pointer_released);
@@ -1042,6 +1048,18 @@ fn direct_cancel_resets_egui_without_release_and_allows_a_new_ui_click() {
         assert_eq!(state(&r).clicks, 1);
         assert!(input(&r).events().is_empty() && pending(&r).is_empty());
     }
+}
+
+#[test]
+fn explicit_cancel_clears_ui_and_game_keys_without_release() {
+    let mut r = ready(false);
+    send(&mut r, vec![space(true)], DT);
+    assert!(state(&r).space_down && input(&r).key_down(Key::Space));
+    direct(&mut r, vec![InputEvent::CancelHeld]);
+    assert!(!state(&r).space_down && !input(&r).key_down(Key::Space));
+    assert!(!input(&r).key_just_released(Key::Space));
+    send(&mut r, vec![space(true)], DT);
+    assert!(state(&r).space_down && input(&r).key_just_pressed(Key::Space));
 }
 
 #[test]
@@ -1134,4 +1152,20 @@ fn direct_cancel_releases_all_ui_buttons_only_in_its_own_context() {
     send(&mut other, vec![button(A, false)], DT);
     assert_eq!(state(&other).clicks, 1);
     assert!(pending(&other).is_empty());
+}
+
+#[test]
+fn explicit_cancel_also_clears_unmapped_ui_buttons() {
+    let mut r = ready(true);
+    let extra = Event::PointerButton {
+        pos: A,
+        button: PointerButton::Extra1,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    send(&mut r, vec![Event::PointerMoved(A), extra], DT);
+    assert!(state(&r).pointer_down && input(&r).events().is_empty());
+    direct(&mut r, vec![InputEvent::CancelHeld]);
+    assert!(!state(&r).pointer_down && !state(&r).pointer_released);
+    assert_eq!(input(&r).events(), [GameInputEvent::CancelHeld]);
 }
