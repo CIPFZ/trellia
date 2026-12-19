@@ -4,7 +4,7 @@
 //! 用 egui Painter 绘制 `DrawList`（letterbox）、调用 UI 回调（场景 UI、调试面板）、
 //! 用 rodio 执行音频请求（`RodioBackend`）。
 //!
-//! 对应用例：UC-20、UC-24、UC-25、UC-40、UC-41、UC-42、UC-50、UC-51、UC-52、UC-70。
+//! 对应用例：UC-20、UC-24、UC-25、UC-40、UC-41、UC-42、UC-50、UC-51、UC-52、UC-70、UC-87。
 //!
 //! 不负责：游戏逻辑、WASM / Web、手柄输入、自定义着色器。
 
@@ -15,6 +15,7 @@ mod canvas;
 pub use canvas::{Canvas, CanvasDevice, CanvasError};
 mod fonts;
 mod paint;
+mod recovery;
 mod repaint;
 pub use repaint::RepaintPolicy;
 mod texture;
@@ -77,7 +78,10 @@ pub struct WindowStatus {
     pub cpu_frame_ms: f32,
 }
 
-/// 以 eframe 窗口运行 App，直到窗口关闭或 `AppExit` 被置位。对应 UC-20、UC-40、UC-42。
+/// 以 eframe 窗口运行 App，直到窗口关闭或 `AppExit` 被置位。对应 UC-20、UC-40、UC-42、UC-87。
+///
+/// 根窗口明确隐藏时丢弃积压操作及恢复首批的混合操作。对仍按住的键，
+/// 收到同键松开后才接收新按下。游戏应在取消时放弃未完成的交互。
 ///
 /// # Errors
 ///
@@ -197,6 +201,7 @@ struct EguiApp<B = RodioBackend> {
     window: WindowTextures,
     textures: paint::TextureCache,
     repaint: repaint::WindowRepaint,
+    recovery: recovery::Recovery,
     last_frame: Option<Instant>,
     shown_title: String,
     frame_ms: VecDeque<f32>,
@@ -254,6 +259,7 @@ impl<B: AudioBackend> EguiApp<B> {
             window: WindowTextures::default(),
             textures: paint::TextureCache::default(),
             repaint: Default::default(),
+            recovery: Default::default(),
             last_frame: None,
             shown_title: title,
             frame_ms: VecDeque::with_capacity(60),
@@ -293,7 +299,16 @@ impl<B: AudioBackend> EguiApp<B> {
         }
         let exit = first.then(|| {
             self.repaint.before_game(self.app.world_mut());
-            let input = trellia_scene::EguiInput::collect(ctx, dt);
+            let mut input = trellia_scene::EguiInput::collect(ctx, dt);
+            // 真实失焦仍交给现有焦点语义。纯遮挡取消不伪造松开。
+            if self.recovery.root_ui()
+                && !input
+                    .events
+                    .contains(&trellia_core::InputEvent::Focused(false))
+            {
+                // 在 PointerGone 之前取消按住，录下的帧即可重建相同输入。
+                input.events.insert(0, trellia_core::InputEvent::CancelHeld);
+            }
             self.app.frame(input).exit_requested
         });
         self.paint(ui, limits);
@@ -343,7 +358,7 @@ impl<B: AudioBackend> EguiApp<B> {
 }
 
 impl<B: AudioBackend> eframe::App for EguiApp<B> {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if raw.viewport_id == egui::ViewportId::ROOT {
             if raw.viewport().close_requested() {
                 (self.close_audio)(&mut self.audio);
@@ -351,6 +366,7 @@ impl<B: AudioBackend> eframe::App for EguiApp<B> {
             self.repaint.begin_input();
             self.audio_wake.observe(raw);
         }
+        self.recovery.filter(ctx, raw);
         self.window.observe(raw);
     }
 

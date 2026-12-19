@@ -634,15 +634,21 @@ fn confirmed_hidden_only_resets_opted_in_clock_once() {
         assert_eq!(t.discarded_real_dt, if reset { 60. } else { 0. });
         assert_eq!(t.dropped_simulation_dt > 59., !reset);
         assert!((t.alpha - if reset { 0.5 } else { 0. }).abs() < 1e-5);
-        assert_eq!(
-            w.world().resources.expect::<Input>().events(),
-            [
-                Edge::KeyPressed(Key::F2),
-                Edge::KeyReleased(Key::F2),
-                Edge::KeyPressed(Key::Enter),
-                Edge::KeyReleased(Key::Enter)
-            ]
-        );
+        let edges = w.world().resources.expect::<Input>().events();
+        if min == Some(true) || occ == Some(true) {
+            // 明确隐藏后，含恢复首帧的混合批次只交付取消事件。
+            assert_eq!(edges, [Edge::CancelHeld, Edge::PointerGone]);
+        } else {
+            assert_eq!(
+                edges,
+                [
+                    Edge::KeyPressed(Key::F2),
+                    Edge::KeyReleased(Key::F2),
+                    Edge::KeyPressed(Key::Enter),
+                    Edge::KeyReleased(Key::Enter)
+                ]
+            );
+        }
         w.next(4);
         assert_eq!(w.time().ticks_this_frame, 1);
         assert!((w.time().alpha - t.alpha).abs() < 1e-5);
@@ -819,3 +825,6 @@ fn frozen_hidden_resume_is_observable_once() {
     w.event(STEP, 1, later);
     assert!(!control(&w));
 }
+
+#[path = "recovery_tests.rs"]
+mod recovery_tests;

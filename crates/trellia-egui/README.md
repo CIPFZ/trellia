@@ -19,3 +19,5 @@ fn main() -> anyhow::Result<()> {
 [用法与边界](../../docs/crates/trellia-egui.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
 
 同一窗口切换图片表或显式替换图片时，按来源和版本重新请求变化的纹理。图像有效性仍逐遍检查。参见 [ADR-032](../../docs/decisions/ADR-032-draw-and-image-lifetime.md)。
+
+根窗口明确最小化或完全遮挡时，两种重绘策略都会隔离积压操作及首次恢复批次。游戏收到 `CancelHeld` 时应放弃未完成的交互。若在别处松开按键，恢复后可能需要再按一次。详见 [ADR-049](../../docs/decisions/ADR-049-window-input-cancellation.md)。
