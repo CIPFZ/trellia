@@ -14,7 +14,7 @@
 
 | 原章节 | 现行用法与决策 | 回归用例 |
 |---|---|---|
-| §4.9、6.1、11.2～3 输入 | [ADR-012](decisions/ADR-012-ordered-input.md) 保留事件位置与顺序，坐标转换时点见 ADR-014 | [混合输入与回放](../crates/trellia-headless/tests/b1_input.rs) |
+| §4.9、6.1、11.2～3 输入 | [ADR-012](decisions/ADR-012-ordered-input.md) 保留事件位置与顺序，坐标转换时点见 ADR-014。[ADR-049](decisions/ADR-049-window-input-cancellation.md) 增加有序取消 | [混合输入与回放](../crates/trellia-headless/tests/b1_input.rs) |
 | §3.4、4.6、4.11、6.6、8、9、11 调度 | [ADR-014](decisions/ADR-014-simulation-control-and-frame-order.md) 用 `SimulationControl` 管理暂停来源和单步，用 `FrameBoundary` 固定提交顺序 | [暂停](../crates/trellia-headless/tests/b3_pause.rs) · [帧边界](../crates/trellia-devtools/tests/b3_schedule.rs) |
 | §4.5、6.5～6 事件 | [ADR-016](decisions/ADR-016-tick-event-lifetime.md) 保留双缓冲。动画事件改用固定步通道 | [生命周期](../crates/trellia-core/tests/tick_events.rs) · [跨帧回放](../crates/trellia-headless/tests/c1_lane.rs) |
 | §5.1、6.3 图片与绘制 | [ADR-032](decisions/ADR-032-draw-and-image-lifetime.md) 句柄限所属表使用。同表同尺寸换图用 `replace_images`，缓存同时核对句柄与版本 | [图片版本](../crates/trellia-assets/tests/p2_images.rs) · [缓存释放](../crates/trellia-egui/src/p2_tests.rs) |
@@ -38,6 +38,9 @@
 ## 输入和回放
 
 - 自建后端把 `MousePressed / MouseReleased` 改成 `InputEvent::PointerButton { button, pressed, pos_px }`。传事件发生时的物理位置，未知用 `None`。补齐 `PointerGone`、`Focused(bool)` 的匹配。离窗取消鼠标，失焦取消所有按住，恢复不补按。按住和单次查询继续可用，帧末 `mouse_pos` 适合悬停。
+- 升级到 [UC-87](decisions/ADR-049-window-input-cancellation.md) 时，旧穷举匹配会报 Rust E0004。后端与录制器显式处理 `InputEvent::CancelHeld`，保留过滤、分流后的完整 `FrameInput` 及事件顺序。帧字面量无需新字段。旧记录缺少取消时无法补推。
+- 游戏收到 `GameInputEvent::CancelHeld` 时终止拖动、蓄力或待确认交互，保留已完成的操作。取消本身不产生释放。检查只看 `just_released` 就确认的路径，失焦和离窗仍可能设置这一标记。需松开确认时，检查配对的 `KeyReleased` 或 `PointerButton { pressed: false, .. }`。
+- 根窗口明确隐藏后，首个恢复批次中的新操作也可能丢失。按住的同键须由原窗口观察到松开。在其他窗口松开后可能需要再按一次。
 - 用 `Input::events()` 逐条解释键鼠混合顺序。只关心有效点击时用 `input.presses(MouseButton::Left)`。core 原始单位为像素，有 gfx 时从 First 起位置已转逻辑坐标，黑边和右下开边界没有有效落点。每外帧收一次命令，跨零步排队，在目标 tick 消费一次。
 - [EguiInput](../crates/trellia-scene/src/input_map.rs) 由两后端共用。UI 按下决定跨帧归属。首帧、尺寸或缩放变化帧先建立布局，新游戏按下被拦截。失焦、离窗撤销捕获，跨入口正常持有仍可释放。多遍布局只推进一次 App，UI 业务副作用仍要防重复。
 - `HeadlessRunner::click` 接受逻辑位置，`press_key` 与它都直达游戏。`frame_with(FrameInput)` 使用物理像素。验证控件走 `frame_ui(raw, dt)` 的 egui 点坐标并跨帧按下、移动、松开。虚拟时间按传入 dt 累加。[输入回归](../crates/trellia-headless/tests/b1_input.rs)

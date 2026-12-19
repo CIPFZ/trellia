@@ -3,7 +3,7 @@
 //! 职责：无窗口后端 `HeadlessRunner`：按默认或传入的 dt 驱动 `App`、直达注入或回放 egui 输入、
 //! 记录排序后的 `DrawList` 与音频请求、生成可逐字节比较的 World 快照。
 //!
-//! 对应用例：UC-13、UC-40～42、UC-53、UC-73、UC-74。
+//! 对应用例：UC-13、UC-40～42、UC-53、UC-73、UC-74、UC-87。
 //!
 //! 不负责：实际渲染与音频播放、输入录制与回放 UI。
 //!
@@ -188,13 +188,24 @@ impl HeadlessRunner {
         }
     }
 
-    /// 直接注入引擎输入，按当帧尺寸和 dt 驱动 UI，不向控件发送原始操作。对应 UC-73、UC-74。
+    /// 直接注入引擎输入，按当帧尺寸和 dt 驱动 UI，不向控件发送原始操作。对应 UC-73、UC-74、UC-87。
+    /// 回放时按原顺序保留 [`InputEvent::CancelHeld`]。这也会取消此前 UI 的按键和指针按住状态。
     pub fn frame_with(&mut self, input: FrameInput) -> &FrameOutput {
+        let cancel_held = input.events.contains(&InputEvent::CancelHeld);
+        if cancel_held {
+            // 直达帧没有待交付的 UI 松开。侧键等不经游戏映射的按钮也要取消。
+            self.egui_ctx.input_mut(|i| {
+                i.keys_down.clear();
+                i.pointer = Default::default();
+            });
+        }
         // 即使本帧又恢复了焦点，旧的 UI 操作也已经取消。普通直达操作仍只给游戏。
-        if input
-            .events
-            .iter()
-            .any(|event| matches!(event, InputEvent::Focused(false) | InputEvent::PointerGone))
+        let cancel_pointer = cancel_held
+            || input
+                .events
+                .iter()
+                .any(|event| matches!(event, InputEvent::Focused(false) | InputEvent::PointerGone));
+        if cancel_pointer
             && let Some(plugin) = self.egui_ctx.plugin_opt::<trellia_scene::EguiInput>()
         {
             plugin.lock().cancel_pointer(&self.egui_ctx);
