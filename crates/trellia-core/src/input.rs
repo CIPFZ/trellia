@@ -97,7 +97,7 @@ impl Input {
         !self.unfocused
     }
 
-    /// 本帧有序边沿，所有读者共享。使用 gfx 时从 First 起读取逻辑坐标。对应 UC-40～42。
+    /// 本帧有序边沿与取消原因，所有读者共享。使用 gfx 时从 First 起读取逻辑坐标。对应 UC-40～42、UC-87。
     #[must_use]
     pub fn events(&self) -> &[GameInputEvent] {
         &self.events
@@ -180,6 +180,11 @@ impl Input {
         let mut close = false;
         for event in &input.events {
             let edge = match *event {
+                InputEvent::CancelHeld => {
+                    self.mouse_down = 0;
+                    self.key_down = 0;
+                    GameInputEvent::CancelHeld
+                }
                 InputEvent::PointerGone => {
                     self.mouse_released |= self.mouse_down;
                     self.mouse_down = 0;
@@ -269,6 +274,8 @@ pub enum GameInputEvent {
     KeyPressed(Key),
     /// 键盘松开。
     KeyReleased(Key),
+    /// 取消未完成的键鼠交互，即使当前没有按住也保留此事件。不得视为松开或确认。对应 UC-87。
+    CancelHeld,
     /// 指针离窗，取消所有鼠标按住，保留键盘状态。
     PointerGone,
     /// 窗口焦点变化。失焦取消所有按住，恢复不合成按下。
@@ -291,6 +298,8 @@ pub enum InputEvent {
     KeyPressed(Key),
     /// 键释放。
     KeyReleased(Key),
+    /// 清除键鼠按住状态，保留焦点、帧末悬停与此前边沿，不合成释放。对应 UC-87。
+    CancelHeld,
     /// 指针离窗，取消所有鼠标按住，保留键盘状态。
     PointerGone,
     /// 窗口焦点变化。失焦取消所有按住，恢复不合成按下。
