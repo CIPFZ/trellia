@@ -136,6 +136,16 @@ Trellia 是一个用纯 Rust 编写的轻量 2D 游戏框架，面向"固定视�
 | UC-40 | 鼠标在逻辑坐标系中的位置、左 / 右键按下 / 刚按下 / 刚释放。 |
 | UC-41 | 少量键盘键：Esc（暂停）、空格（继续）、数字键（快捷选卡）、F1（调试面板）。 |
 | UC-42 | 输入在每帧开始时快照一次，一帧内所有系统看到一致的输入状态。 |
+| UC-87 | 根窗口从明确隐藏中恢复时，游戏和控件取消未完成交互，积压操作不能代替玩家确认。游戏能按顺序回放取消。[ADR-049](docs/decisions/ADR-049-window-input-cancellation.md) |
+
+#### UC-87 测试要求
+
+| 场景 | 断言 |
+|---|---|
+| 键鼠按住、取消、孤立松开与新按下 | 取消不合成释放，保留此前边沿。相同初态和输入帧下，`App::frame` 和 `HeadlessRunner::frame_with` 的游戏输入快照与退出请求逐帧一致 |
+| 隐藏、恢复首批、重排与关窗 | 游戏与控件无误操作，取消不因重排重复。焦点和关窗有效。普通失焦、部分遮挡、未知可见性和慢帧不启动隔离 |
+| 跨失焦按住、在原窗口或其他窗口松开 | 原窗口收到对应松开后才重新接受该键的按下，其他键仍可用 |
+| 触点、拖动、预编辑与命令组合 | 取消旧手势，迟到的触摸事件不能结束新的鼠标拖动。丢弃混合批次的文本操作。恢复接收后，命令组合后的独立文本仍有效 |
 
 ### 2.6 音频
 
@@ -710,8 +720,9 @@ pub struct FrameInput {
 }
 
 pub enum InputEvent {
-    MousePressed(MouseButton), MouseReleased(MouseButton),
+    PointerButton { button: MouseButton, pressed: bool, pos_px: Option<Vec2> },
     KeyPressed(Key), KeyReleased(Key),
+    CancelHeld, PointerGone, Focused(bool),
     CloseRequested,
 }
 
@@ -723,6 +734,8 @@ pub struct FrameOutput {
 ```
 
 `just_pressed` / `just_released` 仅在事件所在帧的 `First` 之后到下一帧 `First` 之前为真（UC-42）。多个 FixedUpdate tick 共享同一帧输入快照，游戏层若需"每帧只响应一次点击"，应在首个 tick 处理后自行记录。
+
+按 [ADR-012](docs/decisions/ADR-012-ordered-input.md) 保留事件位置和顺序。`InputEvent::CancelHeld` 在到达处清除键鼠按住状态，`Input::events()` 在该处返回 `GameInputEvent::CancelHeld`。不改变焦点、帧末悬停或已有边沿，不产生释放事件或新的 `just_released`（UC-87）。
 
 ### 4.10 错误与日志
 
@@ -1237,6 +1250,7 @@ pub fn run_headless(app: App) -> HeadlessRunner;                               /
 
 ### 11.2 trellia-egui
 
+- 根视口明确报告 `visible() == Some(false)` 时，在输入分流前隔离隐藏期间与首次恢复批次的操作。游戏首遍先取消按住，再交付离窗等事件。已有真实失焦时保留原顺序，由失焦负责取消。两种重绘策略均适用，时钟重置条件不变（UC-87）。
 - 使用 `eframe::run_native`，在 `eframe::App::update` 中：把 egui 原始输入翻译为 `FrameInput`（键鼠映射表见 `src/input_map.rs`，仅覆盖第 4.9 节 `Key` 枚举），调用 `App::frame`，用 `egui::Painter`（`CentralPanel` 全屏、无边距）绘制 `DrawList`，调用场景 `ui`，drain `AudioQueue` 交给 `RodioBackend`，最后 `ctx.request_repaint()` 保证持续重绘。
 - 纹理：维护 `HashMap<Handle<Image>, egui::TextureHandle>`，首次遇到某 `Handle<Image>` 时从 `Assets<Image>` 上传（`TextureOptions::NEAREST`，保证像素风清晰）。
 - 坐标：`DrawList` 中的逻辑坐标经 `Viewport::logical_to_px` 转为窗口像素；letterbox 区域填充黑色。
