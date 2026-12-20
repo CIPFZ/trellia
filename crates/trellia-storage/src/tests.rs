@@ -206,7 +206,13 @@ fn b3_root_replacement() {
     fs::create_dir(&root).unwrap();
     let d = Directory::open(&root).unwrap();
     let lease = d.try_lock(&name("lock"), LockMode::CreateNew).unwrap();
-    fs::rename(&root, s.0.join("old")).unwrap();
+    let old = s.0.join("old");
+    // Windows 上打开的子文件会阻止目录改名。保持租约，暂时移出锁文件再放回原目录。
+    #[cfg(windows)]
+    fs::rename(root.join("lock"), s.0.join("lock")).unwrap();
+    fs::rename(&root, &old).unwrap();
+    #[cfg(windows)]
+    fs::rename(s.0.join("lock"), old.join("lock")).unwrap();
     fs::create_dir(&root).unwrap();
     assert_eq!(failure(d.list(0)).reason, Reason::Changed);
     assert!(lease.check().is_err());
