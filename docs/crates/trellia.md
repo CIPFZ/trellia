@@ -19,3 +19,30 @@ let mut runner = trellia::run_headless(App::new());
 runner.frames(3);
 assert_eq!(runner.app().world().resources.expect::<Time>().fixed_tick, 3);
 ```
+
+## 可取消的场景切换
+
+按顺序安装 `AssetsPlugin`、`GfxPlugin` 和 `ScenePlugin`。在当前场景运行期间，用同一资产根创建一个 `trellia::transition::SceneTransition` 并跨帧保留。用法见[完整示例](../../examples/hello_window/examples/scene_transition.rs)。
+
+```rust,no_run
+use trellia::{prelude::*, transition::{SceneTransition, Status}};
+
+fn prepare(server: &AssetServer, next: impl Scene) -> std::io::Result<SceneTransition> {
+    let mut t = SceneTransition::new(server, Default::default())?;
+    t.request(next, &["demo/placeholder_8x8.png"], &["demo/walker.atlas.ron"]);
+    Ok(t)
+}
+
+fn advance(t: &mut SceneTransition, w: &mut World, side: Option<usize>, confirm: bool) -> bool {
+    if t.status() == Status::Ready && confirm {
+        return t.commit(w, side);
+    }
+    t.pump(w, side);
+    false
+}
+```
+
+- 在准备期调用 `request`。图集 RON 同步读取，关联 PNG 自动入队。每帧在固定更新之外调用 `pump`。按需重绘时，加载中和有按钮请求时都需申请下一帧。用 `progress()` 读取已经通过的项数和总数，独立图片和图集分别去重，隐式依赖不另计。
+- 窗口取当前 `TextureLimits.effective_max_side`，未知传 `None`。在最后一个 PostUpdate 系统处理已就绪候选的确认，传入当时的限制。场景回调中栈暂不可见。返回 true 表示替换已入队，不能撤回。保持该边界独占，直到帧末替换完成。回放记录确认边界，避免固定步读取进度。
+- 准备中、就绪或失败时用 `cancel()` 返回，或直接请求另一目标。`Failed` 时查看 `error()`，修复未登记的文件或恢复上限后 `retry()`。若外部操作改变当前场景，取消原请求。已登记项仍保留，缓存冲突请重建配套表并重新取得句柄，或重启。
+- 无需准备阶段时，沿用同步加载与 `SceneCommands::replace`。详见 [ADR-055](../decisions/ADR-055-scene-transition.md)。

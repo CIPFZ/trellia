@@ -36,3 +36,8 @@ story = ["trellia/story", "dep:rand", "dep:winapi-util", "dep:trellia-storage"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "scene_transition"
+path = "examples/scene_transition.rs"
+test = true
