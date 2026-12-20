@@ -32,6 +32,7 @@ BACKENDS = {"trellia-egui", "trellia-headless"}
 
 # crate -> (允许的依赖集合, 规则说明)
 ALLOWED = {
+    "trellia-storage": ({"winapi-util"}, "ADR-051"),
     STORY: ({"serde", "ron"}, "ADR-041"),
     "trellia-animation": ({"glam"}, "ADR-030"),
     # R1：core 只允许 hecs / glam / rand / rand_pcg / serde / log / thiserror

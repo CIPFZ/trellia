@@ -2952,6 +2952,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "trellia-storage"
+version = "0.1.0"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "trellia-story"
 version = "0.1.0"
 dependencies = [

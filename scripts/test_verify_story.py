@@ -38,7 +38,9 @@ def packages():
     ])
     core = package("trellia-core", "crates")
     core["dependencies"].append(dict(rand, optional=False, features=["std"]))
-    return [facade, example, package("trellia-story", "crates"), package("another", "examples"), core]
+    storage = package("trellia-storage", "crates")
+    storage["dependencies"].append(dict(example["dependencies"][2], optional=False))
+    return [facade, example, package("trellia-story", "crates"), package("another", "examples"), core, storage]
 
 
 class Admission(unittest.TestCase):
@@ -49,6 +51,46 @@ class Admission(unittest.TestCase):
         self.assertEqual(example["features"], {"story": ["trellia/story", "dep:rand", "dep:winapi-util"]})
         self.assertEqual(sorted((d["name"], d["target"]) for d in example["dependencies"] if d["optional"]),
                          [("rand", None), ("winapi-util", "cfg(windows)")])
+
+    def test_uc88_storage_edges(self):
+        story.facade(Path.cwd(), packages())
+        for change in (dict(rename="alias"), dict(kind="dev"), dict(kind="build"), dict(optional=True),
+                       dict(target=None), dict(target="cfg(unix)"), dict(target="cfg(all(windows))"),
+                       dict(path="local"), dict(registry="mirror"), dict(source="git+url"), dict(req="*"),
+                       dict(features=["extra"]), dict(uses_default_features=False)):
+            pkgs = packages()
+            pkgs[-1]["dependencies"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
+        for change in (
+            lambda p: p.pop(),
+            lambda p: p.append(deepcopy(p[-1])),
+            lambda p: p[-1].update(manifest_path=p[0]["manifest_path"]),
+            lambda p: p[-1].update(source="registry+mirror"),
+            lambda p: p[-1]["features"].update(default=[]),
+            lambda p: p[-1]["dependencies"].clear(),
+            lambda p: p[-1]["dependencies"].append(p[-1]["dependencies"][0]),
+        ):
+            pkgs = packages()
+            change(pkgs)
+            with self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
+        for kind in (None, "dev", "build"):
+            for origin, target in ((-1, "trellia"), (-1, "serde"), (0, "trellia-storage"),
+                                   (1, "trellia-storage"), (3, "trellia-storage")):
+                pkgs = packages()
+                pkgs[origin]["dependencies"].append(dict(pkgs[0]["dependencies"][0], name=target,
+                    path=str(Path.cwd()/"crates"/target), kind=kind, rename="shadow", target="cfg(unix)"))
+                with self.subTest(kind=kind, target=target), self.assertRaises(ValueError):
+                    story.facade(Path.cwd(), pkgs)
+
+    def test_uc88_platform_graph(self):
+        base = {"trellia-storage v0.1.0": set()}
+        story.storage_graph(base, False)
+        for graph, windows in ((base, True), (dict(base, extra=set()), False),
+                               ({**base, "winapi-util v0.1.11": set()}, False)):
+            with self.assertRaises(ValueError):
+                story.storage_graph(graph, windows)
 
     def test_profile_edges(self):
         for index, target in [(1, "cfg(unix)"), (2, None), (2, 'cfg(all(windows, target_arch = "x86"))')]:

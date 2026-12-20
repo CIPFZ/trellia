@@ -9,6 +9,7 @@ from verify import require
 from verify_cases import artifacts, executed, flatten, identities, inventory, listed, order
 
 STORY = "trellia-story"
+STORAGE = "trellia-storage"
 FACADE = "trellia"
 EXAMPLE = "hello_window"
 LIB = "hello_window/lib/hello_window"
@@ -34,20 +35,21 @@ WINDOWS = "x86_64-pc-windows-msvc"
 PROFILE = {"rand", "getrandom", "rand_core", "winapi-util", "windows-link", "windows-sys"}
 
 
-def profile_files(root, example, lock):
-    # metadata 已展开继承。兼容 Python 3.9，仅接受这四条规范的单行声明，避免把注释、
-    # 其他表或多行字符串当成真正的 workspace 继承。TOML 语义仍由 Cargo 校验。
-    def declarations(text, section):
-        require('"""' not in text and "'''" not in text, "资料依赖清单不接受多行字符串")
-        lines = [line.strip() for line in text.splitlines()]
-        require(lines.count(section) == 1, f"缺少声明表 {section}")
-        rows = set()
-        for line in lines[lines.index(section)+1:]:
-            if line.startswith("["):
-                break
-            rows.add(line)
-        return rows
+# metadata 已展开继承。兼容 Python 3.9，仅接受规范的单行声明，避免把注释、
+# 其他表或多行字符串当成真正的 workspace 继承。TOML 语义仍由 Cargo 校验。
+def declarations(text, section):
+    require('"""' not in text and "'''" not in text, "依赖清单不接受多行字符串")
+    lines = [line.strip() for line in text.splitlines()]
+    require(lines.count(section) == 1, f"缺少声明表 {section}")
+    rows = set()
+    for line in lines[lines.index(section)+1:]:
+        if line.startswith("["):
+            break
+        rows.add(line)
+    return rows
 
+
+def profile_files(root, example, lock):
     require({'rand = { version = "0.10.3", default-features = false, features = ["std"] }',
              'winapi-util = "0.1.11"'} <= declarations(root, "[workspace.dependencies]"),
             "资料依赖工作区声明异常")
@@ -71,6 +73,7 @@ def profile_edges(packages, local):
     require(sorted(d["name"] for d in example["dependencies"]) ==
             ["rand", FACADE, "unicode-segmentation", "winapi-util"], "示例直接依赖异常")
     expected = {
+        (STORAGE, "winapi-util"): ("^0.1.11", "cfg(windows)", False, True, []),
         (EXAMPLE, "rand"): ("^0.10.3", None, True, False, ["std", "sys_rng"]),
         (EXAMPLE, "winapi-util"): ("^0.1.11", "cfg(windows)", True, True, []),
         ("trellia-core", "rand"): ("^0.10.3", None, False, False, ["std"]),
@@ -95,7 +98,7 @@ def facade(root, packages):
     """metadata --no-deps 保留别名、开发依赖和当前平台未激活的声明。"""
     local = {}
     for name, folder in ((STORY, "crates"), (FACADE, "crates"), ("trellia-core", "crates"),
-                         (EXAMPLE, "examples")):
+                         (EXAMPLE, "examples"), (STORAGE, "crates")):
         found = [p for p in packages if p["name"] == name]
         require(len(found) == 1, f"缺失或重复的包 {name}")
         pkg = local[name] = found[0]
@@ -107,6 +110,13 @@ def facade(root, packages):
         "default": ["egui", "devtools"], "devtools": ["dep:trellia-devtools"],
         "egui": ["dep:trellia-egui", "dep:anyhow"], "story": ["dep:trellia-story"]},
         "门面功能或默认值异常")
+    # UC-88 独立默认成员，唯一直接边由下方 profile_edges 连同全工作区例外一起核实。
+    storage = local[STORAGE]
+    require(not storage["features"] and len(storage["dependencies"]) == 1,
+            "存储库不允许额外功能或依赖")
+    manifest = Path(storage["manifest_path"]).read_text(encoding="utf8")
+    require("winapi-util.workspace = true" in declarations(manifest, '[target."cfg(windows)".dependencies]'),
+            "存储库未继承工作区 Windows 依赖")
     profile_edges(packages, local)
     profile_files((root/"Cargo.toml").read_text(encoding="utf8"),
                   (root/"examples"/EXAMPLE/"Cargo.toml").read_text(encoding="utf8"),
@@ -116,6 +126,8 @@ def facade(root, packages):
     for pkg in packages:
         for dep in pkg["dependencies"]:
             name = dep["name"]
+            require(name != STORAGE and not (dep.get("path") and
+                    Path(dep["path"]).resolve() == root/"crates"/STORAGE), f"{pkg['name']} 反向依赖 {STORAGE}")
             if name == STORY or (dep.get("path") and Path(dep["path"]).resolve() == root/"crates"/STORY):
                 require(name == STORY and pkg is local[FACADE], f"{pkg['name']} 反向依赖 {STORY}")
                 edges.append((dep, STORY))
@@ -244,9 +256,27 @@ def resolved_profile(meta, graph, enabled, windows):
     require(sorted(deps) == sorted(expected), f"目标实际启用的示例依赖异常 {deps}")
 
 
+def storage_graph(graph, windows):
+    expected = {"trellia-storage v0.1.0": set()}
+    if windows:
+        expected.update({
+            "winapi-util v0.1.11": set(),
+            "windows-link v0.2.1": set(),
+            "windows-sys v0.61.2": {
+                "default", "Win32", "Win32_Foundation", "Win32_Storage", "Win32_Storage_FileSystem",
+                "Win32_System", "Win32_System_Console", "Win32_System_SystemInformation"},
+        })
+    require(graph == expected, f"独立存储库依赖或功能异常 {graph}")
+
+
 def target_graphs(report):
     # 沿用 verify.py 的锁定预取。跨目标只检查解析结果，不要求交叉编译器。
     for target, baseline in BASELINES.items():
+        with report.task("storage-tree-" + target):
+            tree, _ = report.run(report.root, "cargo", "tree", "--frozen", "-p", STORAGE,
+                                 "--target", target, "-e", "normal,build,dev", "--prefix", "none",
+                                 "--format", "{p} {f}")
+            storage_graph(normal_graph(tree), target == WINDOWS)
         with report.task("dialogue-tree-" + target):
             for enabled in (False, True):
                 flags = ["--features", "hello_window/story"] if enabled else []
