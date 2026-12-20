@@ -2,6 +2,10 @@
 
 [整体路线](../roadmap/README.md) · [K2 中文与混排](text.md) · [K3 对话、历史与验收](dialogue.md)
 
+## 通用阅读控件
+
+[在场景中使用中文长文本](reader.md)给出 `trellia::ui::TextReader` 的调用示例、字体要求和回退方法。运行 `cargo run --locked -p hello_window --example text_reader` 试用。
+
 ## 中文对话示例
 
 在仓库根目录运行以下命令。默认模式由对话框接收阅读按键，第二种模式把共享按键交给游戏，使用鼠标推进对话。

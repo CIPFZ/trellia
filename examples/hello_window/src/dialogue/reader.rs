@@ -470,17 +470,7 @@ impl Reader {
         let anchor = previous.anchor;
         let was = previous.phase;
         self.layout = layout;
-        let (mut page, mut shown) = self.layout.locate(anchor);
-        if previous.after_turn
-            && self
-                .layout
-                .pages
-                .get(page + 1)
-                .is_some_and(|p| p.source.start == anchor)
-        {
-            page += 1;
-            shown = 0;
-        }
+        let (mut page, shown) = self.layout.locate_position(anchor, previous.after_turn);
         if matches!(was, Phase::Choice | Phase::Ended) {
             page = self.layout.pages.len().saturating_sub(1);
         }

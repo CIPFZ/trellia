@@ -54,5 +54,5 @@
 
 - **先评估现有 epaint。** [锁定版本](../../Cargo.lock)已有 harfrust 和 unicode-segmentation。源码中可见按字素组织字体片段、塑形和部分 CJK 换行逻辑。它按簇的首字符选择字面，不能由此推断簇内每个字符都能正确显示。现有断行候选也不能证明覆盖了上述中文禁则。
 - **看到具体缺口再补能力。** 如果只缺少禁则，优先验证由上层选择合法断点、用同一排版器复核成行宽度的方案。若无法稳定映射字形与可见区间，再比较 [cosmic-text](https://docs.rs/cosmic-text/latest/cosmic_text/) 等专用排版库，包括接入、字体一致性、缓存和体积成本。不要同时用两套不同的度量绘制同一段话。
-- **依赖边界。** [中文对话示例](README.md)可直接使用 unicode-segmentation 切分扩展字素。该例外只适用于 hello_window，其他模块仍按[依赖规则](../../scripts/check_deps.sh)检查。规则模拟无需加载 UI 或字体。
+- **依赖边界。** [通用阅读控件](reader.md)和示例的字素依赖遵循 [ADR-056](../decisions/ADR-056-scene-text-reader.md)。规则模拟无需加载 UI 或字体。
 - **分开保存语义和绘制结果。** 可缓存分段、合法断点和页边界。键至少包含已展开文本及样式版本、语言、字体配置、行距、有效宽高、字号和实际缩放。进度与悬停不应导致全文重新断行。字体图集变化会令 [Galley](https://docs.rs/epaint/0.36.2/epaint/text/struct.Galley.html) 失效，优先交给当前布局上下文管理。不要长期保存带旧纹理坐标的字形网格。

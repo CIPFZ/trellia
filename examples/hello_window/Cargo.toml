@@ -41,3 +41,8 @@ workspace = true
 name = "scene_transition"
 path = "examples/scene_transition.rs"
 test = true
+
+[[example]]
+name = "text_reader"
+path = "examples/text_reader.rs"
+test = true

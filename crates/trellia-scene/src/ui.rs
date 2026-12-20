@@ -14,7 +14,11 @@
 //! ```
 
 mod confirm;
+mod reader;
+pub mod text;
 pub use confirm::ConfirmDialog;
+pub use reader::{TextAction, TextReader, TextResponse, TextSpeed};
+pub use text::ParagraphStyle;
 
 use egui::{
     Button, Color32, Event, Key, Rect, Response, Sense, Stroke, TextStyle, Ui, WidgetInfo,
