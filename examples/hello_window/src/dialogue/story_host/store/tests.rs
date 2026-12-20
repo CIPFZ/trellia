@@ -156,6 +156,23 @@ fn p3_budget_names_links_and_corrupt_head() {
     );
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn p4_slot_lock_releases_despite_duplicate_handle() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    let held = lock(dir).unwrap();
+    // 同进程内复制的句柄不负责持锁，只有 held 负责释放这次独占。
+    let duplicate = held.file.try_clone().unwrap();
+    assert_eq!(lock(dir).unwrap_err(), Error::Busy);
+    drop(held);
+    let fresh = lock(dir).expect("短锁释放后应能立即重开");
+    drop(duplicate);
+    assert_eq!(lock(dir).unwrap_err(), Error::Busy);
+    drop(fresh);
+    assert!(lock(dir).is_ok());
+}
+
 #[test]
 fn p4_process_lock_crash_conflict_and_restart() {
     let (chapter, snap) = progress();

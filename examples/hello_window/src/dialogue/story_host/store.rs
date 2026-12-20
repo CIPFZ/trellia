@@ -373,7 +373,20 @@ fn check_lock(dir: &Path, file: &File) -> Result<()> {
     Ok(())
 }
 
-fn lock(dir: &Path) -> Result<File> {
+#[derive(Debug)]
+struct SlotLock {
+    file: File,
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for SlotLock {
+    fn drop(&mut self) {
+        // 避免复制的描述符延长独占。解锁失败时仍由 File 关闭句柄。
+        let _ = self.file.unlock();
+    }
+}
+
+fn lock(dir: &Path) -> Result<SlotLock> {
     let path = dir.join(LOCK);
     let file = match create(&path) {
         Ok(f) => f,
@@ -393,7 +406,7 @@ fn lock(dir: &Path) -> Result<File> {
         TryLockError::Error(e) if cfg!(windows) && e.raw_os_error() == Some(33) => Error::Busy,
         TryLockError::Error(_) => Error::ReadOnly,
     })?;
-    Ok(file)
+    Ok(SlotLock { file })
 }
 
 struct Temp<'a> {
@@ -506,7 +519,7 @@ impl Store {
             {
                 return Err(Error::Conflict);
             }
-            check_lock(&self.dir, &held)?;
+            check_lock(&self.dir, &held.file)?;
             if self.disabled.load(SeqCst) {
                 return Err(Error::ReadOnly);
             }
