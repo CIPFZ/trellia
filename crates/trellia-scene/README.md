@@ -25,3 +25,5 @@ app.add_plugin(ScenePlugin::new(Battle));
 ```
 
 [用法与边界](../../docs/crates/trellia-scene.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
+
+`trellia_scene::ui` 提供局部主题、按钮、开关、滑杆与确认框。见[组合方式](../../docs/crates/trellia-scene.md#主题控件和确认框)。运行 `cargo run -p hello_window --example ui_controls` 试用。

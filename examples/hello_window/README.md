@@ -52,3 +52,9 @@ cargo run --locked --release -p hello_window --features story --example dialogue
 默认冻结背景模拟。加 `--live` 让背景继续模拟，加 `--shared-keys` 让背景使用键盘并用鼠标阅读。历史打开时会暂时接管输入。章节的 bell 提示使用[已有合成短音](../../assets/demo/SOURCES.md)，设备不可用时仍可继续阅读。
 
 库调用可使用原来的 `dialogue::build_app`，或在启用 story 后调用 `dialogue::build_story_app(font_source, freeze, keyboard)`。自行编译的章节可以用 `dialogue::build_story_app_with(font_source, freeze, keyboard, dialogue::Launch::Preview(chapter))` 传入，`chapter` 为 `Arc<trellia::story::Chapter>`。两种章节入口都在开窗前返回装配结果。原 `dialogue::progress` 只报告固定演示进度。
+
+## 通用 UI 控件
+
+运行 `cargo run -p hello_window --example ui_controls`。偏好面板可以切换深浅外观、拖动滑杆混合强调色，工具栏可将界面缩放到 75%～150%。选择「恢复默认」后，初始焦点在「取消」。按 Tab 切换，再按回车或空格确认。Esc 或点遮罩可取消。所有改动只在当前窗口生效。
+
+示例自动探测系统中文字体。找不到字体或显示缺字时，将 `TRELLIA_UI_FONT` 设为包含所需中文字的字体文件路径。后端读取首个字面。详见[引擎接口](../../docs/crates/trellia-scene.md#主题控件和确认框)。
