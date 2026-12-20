@@ -37,3 +37,9 @@ assert_eq!(quad.corners()[3], Vec2::new(102., 67.));
 运行 `cargo run --release --example affine_demo`。1–4 选择变换、关节、交错和立绘，0 恢复自动切换，空格暂停或继续。追加 `-- --capture` 保存七个固定姿态至 `target/affine-demo/normal-*.ppm` 并退出。追加 `-- --capture --wide` 改用宽窗和每点两像素的 egui 缩放，输出 `wide-*.ppm`。再次运行会覆盖同名文件。
 
 同层同深度按提交顺序绘制，重复读取及追加命令仍保序。列表连续低占用时会归还大帧多占的容量，详见 [ADR-032](../../docs/decisions/ADR-032-draw-and-image-lifetime.md)。
+
+## 准备期预加载
+
+运行 `cargo run -p trellia-gfx --example preload`。[无窗口示例](examples/preload.rs)使用现有 demo 资源，单线程在后台读取和解码 PNG，主线程按预算登记图片。
+
+通过 `trellia::gfx::preload::ImagePreloader` 调用 `request` 或 `request_atlas`。主线程每帧调用一次 `pump`，直至 `progress().pending` 为零。检查每条结果，失败可重试或保留旧组。图集绑定和首次纹理提交另计，详见[使用指南](../../docs/crates/trellia-gfx.md)。

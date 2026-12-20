@@ -19,3 +19,12 @@ fn duration(server: &AssetServer) -> Result<u64, AssetError> {
     Ok(timing.duration_ticks())
 }
 ```
+
+## 可选的 PNG 预加载
+
+1. 在启动或菜单期读好图集布局。用同一个 `AssetServer` 创建 `preload::ImagePreloader`，选择与内容匹配的 `Limits`。用 `request(path, priority)` 排独立 PNG，或用 `request_atlas(&layout, priority)` 排图集图片。优先级数值越大越早派发。重复键取最高值，附加布局也占容量。
+2. 每帧在主线程调用一次 `pump(&mut images)`，首次调用才派发。使用同一资产根配套的 `Assets<Image>`。遍历返回的 `Completion` 处理路径、句柄或错误。只要 `progress().pending > 0` 就继续驱动，按需绘制时主动请求下一帧。队列忙或还未解码完时可空返回。
+3. `cancel(png_path)` 取消该路径的全部关联请求。失败或取消后可重排。单图像素超限直接失败，可用更大预算重新创建预加载器。取消或释放预加载器均不强制中断已开始的文件操作。
+4. 验证所需图片全部成功后，再在准备期调用 `load_atlas_into` 等严格入口绑定可绘组。它会同步读取未缓存的定义。失败保留可用旧组。不要让后台完成时机影响固定步逻辑。
+
+[无窗口示例](../../crates/trellia-gfx/examples/preload.rs) · [容量、缓存与取消语义](../decisions/ADR-053-image-preload.md)
