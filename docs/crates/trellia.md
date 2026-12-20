@@ -1,6 +1,6 @@
 # trellia 使用指南
 
-[最小示例](../../crates/trellia/README.md) · [全部模块](../../README.md#模块)
+[最小示例](../../crates/trellia/README.md) · [中文长文本与分页](../ui/reader.md) · [全部模块](../../README.md#模块)
 
 默认启用 `egui` 与 `devtools`。关掉默认功能后仍可使用 headless，scene 和 headless 仍有 egui 类型。纯规则 crate 直接依赖 trellia-core。
 

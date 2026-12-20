@@ -1,6 +1,6 @@
 # trellia-scene
 
-管理场景栈、生命周期、UI 回调和双后端共享的输入分流。
+管理场景栈、生命周期、UI 回调、[中文长文本与分页](../../docs/ui/reader.md)和双后端共享的输入分流。
 
 ```rust
 use trellia_core::{App, World};

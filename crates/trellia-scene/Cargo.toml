@@ -9,6 +9,7 @@ publish.workspace = true
 egui.workspace = true
 log.workspace = true
 trellia-core.workspace = true
+unicode-segmentation = "=1.13.3"
 
 [lints]
 workspace = true

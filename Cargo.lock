@@ -2950,6 +2950,7 @@ dependencies = [
  "egui",
  "log",
  "trellia-core",
+ "unicode-segmentation",
 ]
 
 [[package]]

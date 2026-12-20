@@ -23,7 +23,7 @@
 | §6.3 仿射绘制 | [ADR-029](decisions/ADR-029-affine-quads.md) 在普通精灵之外支持 `DrawKind::Affine`，相邻同纹理命令可合批 | [几何快照](../crates/trellia-headless/tests/affine.rs) · [窗口提交](../crates/trellia-egui/src/affine_tests.rs) |
 | §7、11.2 音频 | [ADR-017](decisions/ADR-017-lane-facts-and-audio-delivery.md) 规定请求交付时点。[ADR-028](decisions/ADR-028-audio-output-device.md) 规定默认输出、诊断与有限重建 | [交付](../crates/trellia-audio/tests/delivery.rs) · [对局隔离](../crates/trellia-headless/tests/c3_audio.rs) · [设备恢复](../crates/trellia-egui/src/audio/link.rs) |
 | §11.2 重绘与恢复 | [ADR-025](decisions/ADR-025-frozen-window-repaint.md) 默认持续重绘，可选冻结等待。[ADR-031](decisions/ADR-031-dialogue-reader.md) 增加 `clock_reset_applied()` 查询中断恢复 | [时钟](../crates/trellia-core/tests/e2_clock.rs) · [重绘](../crates/trellia-egui/src/e2_tests.rs) · [面板](../crates/trellia-devtools/tests/e2_panel.rs) |
-| §11.2 字体 | [ADR-034](decisions/ADR-034-unicode-segmentation-and-font-preflight.md) 打开窗口前解析字体，失败返回 `FontIssue`。中文阅读器位于示例包 | [启动检查](../crates/trellia-egui/src/lib.rs) · [对话与排版](../examples/hello_window/src/dialogue/tests.rs) |
+| §11.2 字体 | [ADR-034](decisions/ADR-034-unicode-segmentation-and-font-preflight.md) 打开窗口前解析字体，失败返回 `FontIssue`。[中文长文本控件](ui/reader.md)通过 `trellia::ui` 提供，剧情宿主保留在示例包 | [启动检查](../crates/trellia-egui/src/lib.rs) · [对话与排版](../examples/hello_window/src/dialogue/tests.rs) |
 | §3.2、12、14 验证 | [ADR-033](decisions/ADR-033-verification.md) 按用例身份和回放比较基线与候选，命令见[验证指南](verification.md) | [测试清单](../scripts/test_verify_cases.py) · [逐字节对照](../scripts/test_verify_g2.py) |
 
 ### 角色动画与工具入口

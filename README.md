@@ -18,6 +18,7 @@ cargo run --locked --release --example lane_demo
 | 绘制 1,000 个精灵 | `cargo run --locked --release --example sprites -- --count 1000` |
 | 角色关节与单片段播放 | `cargo run --locked --release -p sprites --example character_demo` |
 | 纯文字章节遍历 | `cargo run --locked -p trellia-story --example chapter` |
+| [中文长文本与分页](docs/ui/reader.md) | `cargo run --locked -p hello_window --example text_reader` |
 | 中文对话与选项 | `cargo run --locked --release -p hello_window --example dialogue` |
 | [内置章节、回溯与读档](docs/story/README.md) | `cargo run --locked --release -p hello_window --features story --example dialogue -- --story` |
 | [试读本地 RON 章节](examples/hello_window/README.md) | `cargo run --locked --release -p hello_window --features story --example dialogue -- --story-file crates/trellia-story/examples/fog.ron` |

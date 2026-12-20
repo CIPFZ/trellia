@@ -17,4 +17,4 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-[用法与边界](../../docs/crates/trellia.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
+[用法与边界](../../docs/crates/trellia.md) · [中文分页阅读器](../../docs/ui/reader.md) · [迁移说明](../../docs/engine-stage-1-migration.md)

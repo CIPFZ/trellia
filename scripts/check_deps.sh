@@ -93,6 +93,11 @@ for pkg in meta["packages"]:
         continue
     checked += 1
     for dep in pkg["dependencies"]:
+        # ADR-056：仅 scene 可直接使用已锁定的扩展字素库，不扩大通用白名单。
+        if name == "trellia-scene" and dep["name"] == "unicode-segmentation":
+            if dep["kind"] is not None or dep["req"] != "=1.13.3":
+                violations.append(f"{name} -> unicode-segmentation  违反 ADR-056")
+            continue
         if dep["kind"] == "dev":
             continue
         if dep["name"] not in allowed:

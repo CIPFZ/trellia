@@ -1,9 +1,9 @@
 //! # trellia-scene
 //!
 //! 职责：场景栈（`SceneStack`）、场景生命周期（`Scene`）、覆盖层语义与帧末统一切换
-//! （`SceneCommands`），以及 egui UI 回调表（`UiHooks`，ADR-006）、局部主题与通用控件（`ui`，ADR-054）和双后端输入分流（`EguiInput`，ADR-012）。
+//! （`SceneCommands`），以及 egui UI 回调表（`UiHooks`，ADR-006）、局部主题、控件与中文长文本（`ui`，ADR-054、ADR-056）和双后端输入分流（`EguiInput`，ADR-012）。
 //!
-//! 对应用例：UC-40～42、UC-60、UC-61、UC-62。
+//! 对应用例：UC-25、UC-40～42、UC-60、UC-61、UC-62、UC-83。
 //!
 //! 不负责：场景图父子变换层级、场景序列化、过场动画。
 
