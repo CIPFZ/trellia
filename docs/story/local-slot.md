@@ -1,6 +1,6 @@
 # 本地手动存档
 
-[启动方法与按键](../../examples/hello_window/README.md#保存到本地目录) · [UC-85](../../SPEC.md#214-手动保存和恢复内置章节进度k33) · [ADR-044](../decisions/ADR-044-story-slot.md) · [分步发布与另存确认](../decisions/ADR-052-story-slot-storage.md) · [格式与恢复契约](architecture.md)
+[启动方法与按键](../../examples/hello_window/README.md#保存到本地目录) · [UC-85](../../SPEC.md#214-手动保存和恢复内置章节进度k33) · [ADR-044](../decisions/ADR-044-story-slot.md) · [分步发布与另存确认](../decisions/ADR-052-story-slot-storage.md) · [兼容性与回退](../storage.md#兼容性与回退) · [格式与恢复契约](architecture.md)
 
 只有内置章节明确指定专用目录时使用磁盘。第一次启动可以用空目录。读档不要求先保存，目录里已有的进度可以直接选择。版本列表按代号倒序排列，列出的是已发现的文件，选中后才检查内容。核对预览，确认后替换当前进度。读回逐字或分页中的句子时，从整句开头显示。
 

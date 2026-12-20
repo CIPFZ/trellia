@@ -34,6 +34,7 @@ cargo run --locked --release --example lane_demo
 | [assets](docs/crates/trellia-assets.md) | 加载资源，管理路径和句柄 |
 | [gfx](docs/crates/trellia-gfx.md) | 图集、动画和绘制顺序 |
 | [story](docs/crates/trellia-story.md) | 独立校验单章故事，按标识查看对白、分支与结局 |
+| [storage](docs/storage.md) | 在专用本地目录中独占写入新记录，核实发布结果 |
 | [animation](crates/trellia-animation/README.md) | 角色层级、附件切换与关键帧采样 |
 | [audio](docs/crates/trellia-audio.md) | 音乐、音效和播放队列 |
 | [egui](docs/crates/trellia-egui.md) | 窗口、纹理检查和按需重绘 |
