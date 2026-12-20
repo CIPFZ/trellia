@@ -1,7 +1,7 @@
 //! # trellia-scene
 //!
 //! 职责：场景栈（`SceneStack`）、场景生命周期（`Scene`）、覆盖层语义与帧末统一切换
-//! （`SceneCommands`），以及 egui UI 回调表（`UiHooks`，ADR-006）和双后端输入分流（`EguiInput`，ADR-012）。
+//! （`SceneCommands`），以及 egui UI 回调表（`UiHooks`，ADR-006）、局部主题与通用控件（`ui`，ADR-054）和双后端输入分流（`EguiInput`，ADR-012）。
 //!
 //! 对应用例：UC-40～42、UC-60、UC-61、UC-62。
 //!
@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod input_map;
+pub mod ui;
 pub use input_map::EguiInput;
 
 use std::cell::RefCell;

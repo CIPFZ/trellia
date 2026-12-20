@@ -22,3 +22,28 @@ app.add_plugin(ScenePlugin::new(Menu));
 app.frame(FrameInput::default());
 assert!(app.world().resources.expect::<SimulationControl>().reasons().scene);
 ```
+
+## 主题、控件和确认框
+
+在 `Scene::ui` 或 `UiHooks` 里使用 `trellia_scene::ui`。门面也导出 `trellia::ui`。在场景中保存值及 `ConfirmDialog::new("reset")`，每遍构建界面时调用下例。
+
+```rust
+use trellia_scene::{egui, ui::{self, ConfirmDialog, Theme}};
+
+fn panel(ctx: &egui::Context, level: &mut f32, reset: &mut ConfirmDialog) {
+    let theme = Theme::light().scaled(1.25);
+    egui::Area::new(egui::Id::new("settings")).show(ctx, |panel| {
+        theme.apply(panel);
+        ui::slider(panel, level, 0.0..=1.0);
+        let button = ui::primary(panel, "重置");
+        if button.clicked() { reset.open(&button); }
+    });
+    if reset.show(ctx, &theme, "重置？", "将恢复初始值。", "取消", "重置") == Some(true) {
+        *level = 0.5;
+    }
+}
+```
+
+- `Theme::dark()` 和 `light()` 的颜色字段可改。用 `ui.scope` 限定样式。倍率限于 0.75～2，非有限值按 1 处理。窄窗可用 `horizontal_wrapped` 和 `ScrollArea::vertical`，见[可运行示例](../../examples/hello_window/examples/ui_controls.rs)。
+- 主次按钮、开关与滑杆返回 `egui::Response`。用 `add_enabled_ui` 禁用。Tab / Shift-Tab 移动焦点，Enter / 空格激活按钮或开关，左右键调整滑杆。
+- 同一视口一次打开一个确认框，保持触发按钮的 ID 稳定，关闭后继续调用 `show` 以归还焦点。仅 `Some(true)` 允许提交。[交互边界与回归](../decisions/ADR-054-scene-ui.md)。

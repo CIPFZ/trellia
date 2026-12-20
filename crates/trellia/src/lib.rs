@@ -29,6 +29,8 @@ pub use trellia_headless as headless;
 pub use trellia_scene as scene;
 /// egui 核心 crate（场景 `ui` 使用）。
 pub use trellia_scene::egui;
+/// 场景用的局部主题、控件和确认框。对应 UC-60、UC-61。
+pub use trellia_scene::ui;
 /// 单章叙事运行时。对应 UC-80、UC-81、UC-82。
 #[cfg(feature = "story")]
 pub use trellia_story as story;

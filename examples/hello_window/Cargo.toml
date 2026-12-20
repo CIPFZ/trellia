@@ -16,6 +16,11 @@ path = "src/dialogue_main.rs"
 # 截图验收模式的超时回归随工作区测试运行
 test = true
 
+[[example]]
+name = "ui_controls"
+path = "examples/ui_controls.rs"
+test = true
+
 [dependencies]
 trellia = { workspace = true, features = ["egui"] }
 # 扩展字素切分（ADR-034）。与 epaint 共用 Cargo.lock 中的同一版本。
