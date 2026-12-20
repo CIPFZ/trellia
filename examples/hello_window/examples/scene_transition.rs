@@ -1,4 +1,4 @@
-//! 用中性测试面板观察准备、取消、失败与帧末替换（UC-30～32、60、62）。
+//! 用中性测试面板观察准备、取消、失败与帧末替换（UC-30～32、51、53、60、62）。
 #![forbid(unsafe_code)]
 
 use hello_window::dialogue::FontSource;
@@ -7,12 +7,20 @@ use trellia::{
     egui_backend::{RepaintPolicy, TextureLimits},
     gfx::preload::Limits,
     prelude::*,
-    transition::{SceneTransition, Status},
+    transition::{SceneAssets, SceneTransition, Status},
     ui::{Theme, primary, secondary},
 };
 
 const SMALL: &str = "demo/placeholder_8x8.png";
 const ATLAS: &str = "demo/walker.atlas.ron";
+const WALK: &str = "demo/walker_walk.anim.ron";
+const MUSIC: &str = "demo/loop.ogg";
+const GROUP: SceneAssets<'static> = SceneAssets {
+    images: &[SMALL],
+    atlases: &[ATLAS],
+    clips: &[(WALK, ATLAS)],
+    audio: &[MUSIC],
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let font = std::env::var_os("TRELLIA_UI_FONT")
@@ -25,7 +33,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         font_path: Some(font),
         ..Default::default()
     };
-    trellia::run_egui(build(&cfg)?, cfg)?;
+    let mut app = build(&cfg)?;
+    if std::env::args_os().any(|arg| arg == "--mute") {
+        app.world_mut().resources.expect_mut::<Demo>().muted = true;
+    }
+    trellia::run_egui(app, cfg)?;
     Ok(())
 }
 
@@ -34,7 +46,8 @@ fn build(cfg: &trellia::RunConfig) -> Result<App, Box<dyn std::error::Error>> {
     app.add_plugin(AssetsPlugin {
         root: cfg.asset_root.clone(),
     })
-    .add_plugin(GfxPlugin::new(cfg.logical_size));
+    .add_plugin(GfxPlugin::new(cfg.logical_size))
+    .add_plugin(AudioPlugin);
     let r = &mut app.world_mut().resources;
     let server = r
         .get::<AssetServer>()
@@ -54,7 +67,8 @@ fn build(cfg: &trellia::RunConfig) -> Result<App, Box<dyn std::error::Error>> {
     app.insert_resource(Demo {
         transition,
         action: None,
-        limit: false,
+        fault: Fault::None,
+        muted: false,
         from_fault: false,
         delay: 0.,
         focus: true,
@@ -65,20 +79,45 @@ fn build(cfg: &trellia::RunConfig) -> Result<App, Box<dyn std::error::Error>> {
     Ok(app)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    Limit,
+    Missing,
+    Binding,
+}
+
 enum Action {
-    Start(&'static str, bool),
+    Start(&'static str, Fault),
     Cancel,
-    Retry,
+    Retry(&'static str),
     Confirm,
 }
 
 struct Demo {
     transition: SceneTransition,
     action: Option<Action>,
-    limit: bool,
+    fault: Fault,
+    muted: bool,
     from_fault: bool,
     delay: f32,
     focus: bool,
+}
+
+fn prepare(t: &mut SceneTransition, target: &'static str, fault: Fault) {
+    let mut group = GROUP;
+    match fault {
+        Fault::Missing => group.audio = &["demo/missing.ogg"],
+        Fault::Binding => group.clips = &[(WALK, ATLAS), (WALK, "demo/other.atlas.ron")],
+        Fault::None | Fault::Limit => {}
+    }
+    t.request_assets(group, move |ready| Panel {
+        image: ready.image(SMALL),
+        atlas: ready.atlas(ATLAS),
+        clip: ready.clip(WALK),
+        music: ready.audio(MUSIC),
+        ..Panel::new(target)
+    });
 }
 
 fn drive(w: &mut World) {
@@ -91,17 +130,22 @@ fn drive(w: &mut World) {
         .map(|v| v.effective_max_side);
     let t = &mut demo.transition;
     let before = t.status();
-    // UI 只发出意图。含 RON 读取的请求和重试、确认前的复查都在此处各执行一次。
+    // UI 只发出意图。请求和重试、确认前的复查都在此处各执行一次。
     match demo.action.take() {
         Some(Action::Start(target, fault)) => {
-            demo.limit = fault;
-            demo.from_fault = fault;
-            t.request(Panel::new(target), &[SMALL], &[ATLAS]);
+            demo.fault = fault;
+            demo.from_fault = fault == Fault::Limit;
+            prepare(t, target, fault);
             demo.delay = 0.;
         }
-        Some(Action::Retry) => {
-            demo.limit = false;
-            t.retry();
+        Some(Action::Retry(target)) => {
+            // 清单有误需提交修正后的清单；文件或边长问题重试原请求。
+            if matches!(demo.fault, Fault::Missing | Fault::Binding) {
+                prepare(t, target, Fault::None);
+            } else {
+                t.retry();
+            }
+            demo.fault = Fault::None;
             demo.delay = 0.;
         }
         Some(Action::Cancel) => t.cancel(),
@@ -112,7 +156,14 @@ fn drive(w: &mut World) {
         // 两张夹具都很小。示例特意隔半秒才接收下一项，让缓存命中时也能中途取消。
         demo.delay -= w.resources.expect::<Time>().real_dt;
         if demo.delay <= 0. {
-            t.pump(w, if demo.limit { Some(8) } else { side });
+            t.pump(
+                w,
+                if demo.fault == Fault::Limit {
+                    Some(8)
+                } else {
+                    side
+                },
+            );
             demo.delay = 0.55;
         }
     }
@@ -123,6 +174,13 @@ fn drive(w: &mut World) {
 struct Panel {
     name: &'static str,
     count: u32,
+    image: Option<Handle<Image>>,
+    atlas: Option<Handle<Atlas>>,
+    clip: Option<Handle<AnimationClip>>,
+    music: Option<Handle<AudioClip>>,
+    actor: Option<Entity>,
+    texture: Option<egui::TextureHandle>,
+    uv: egui::Rect,
     sample: [bool; 64],
 }
 impl Panel {
@@ -130,16 +188,29 @@ impl Panel {
         Self {
             name,
             count: 0,
+            image: None,
+            atlas: None,
+            clip: None,
+            music: None,
+            actor: None,
+            texture: None,
+            uv: egui::Rect::ZERO,
             sample: [false; 64],
         }
     }
 
-    fn body(&mut self, ui: &mut Ui, demo: &mut Demo, theme: Theme, images: usize, atlases: usize) {
+    fn body(&mut self, ui: &mut Ui, demo: &mut Demo, theme: Theme, registered: &str) {
         let next = if self.name == "A" { "B" } else { "A" };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("场景切换").strong().color(theme.accent));
-            ui.weak(format!("已登记   {images} 张图片  /  {atlases} 份图集"));
-        });
+        let title = RichText::new("场景切换").strong().color(theme.accent);
+        if ui.available_width() < 370. {
+            ui.label(title);
+            ui.weak(registered);
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(title);
+                ui.weak(registered);
+            });
+        }
         ui.add_space(4.);
         Frame::new()
             .fill(theme.control)
@@ -148,24 +219,32 @@ impl Panel {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    // 当前图片的 8 × 8 采样。A 显示棋盘红色通道，B 显示图集首帧的不透明区域。
+                    // A 显示棋盘红色通道，B 显示 Animator 选定的图集区域。
                     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(96.), Sense::hover());
-                    for (i, &on) in self.sample.iter().enumerate() {
-                        let center =
-                            rect.min + egui::vec2((i % 8) as f32 + 0.5, (i / 8) as f32 + 0.5) * 12.;
-                        ui.painter().circle_filled(
-                            center,
-                            4.,
-                            if on { theme.accent } else { theme.border },
-                        );
+                    if let Some(texture) = &self.texture {
+                        let dst = egui::Rect::from_center_size(rect.center(), egui::vec2(64., 96.));
+                        ui.painter()
+                            .image(texture.id(), dst, self.uv, Color32::WHITE);
+                    } else {
+                        for (i, &on) in self.sample.iter().enumerate() {
+                            let center = rect.min
+                                + egui::vec2((i % 8) as f32 + 0.5, (i / 8) as f32 + 0.5) * 12.;
+                            ui.painter().circle_filled(
+                                center,
+                                4.,
+                                if on { theme.accent } else { theme.border },
+                            );
+                        }
                     }
                     ui.add_space(10.);
                     ui.vertical(|ui| {
                         ui.heading(format!("测试面板 {}", self.name));
                         ui.label(if self.name == "A" {
                             "图片采样  /  红色通道"
+                        } else if demo.muted {
+                            "行走动画  /  静音"
                         } else {
-                            "图集采样  /  不透明度"
+                            "行走动画  /  循环音乐"
                         });
                         ui.weak(format!("本页计数   {:02}", self.count));
                     });
@@ -178,7 +257,7 @@ impl Panel {
             Status::Idle => {
                 ui.label(format!("下一页 · 面板 {next}"));
                 ui.add(egui::ProgressBar::new(0.).desired_height(7.));
-                ui.weak("准备一张图片和一份图集，确认后切换。");
+                ui.weak("准备图片、图集、动画和音频。");
             }
             Status::Loading | Status::Ready | Status::Failed => {
                 let (title, color) = match status {
@@ -196,15 +275,21 @@ impl Panel {
                         .desired_height(7.),
                 );
                 if let Some(error) = demo.transition.error() {
-                    if demo.limit
+                    if demo.fault == Fault::Limit
                         && matches!(error,AssetError::Validation{path,..} if path.ends_with("walker.png"))
                     {
-                        ui.label("walker.png 的边长超过演练上限 8 px。恢复后可重新准备。");
+                        ui.label("walker.png 超出演练上限 8 px。");
+                    } else if demo.fault == Fault::Missing
+                        && matches!(error, AssetError::Io {path,..} if path.ends_with("missing.ogg"))
+                    {
+                        ui.label("missing.ogg 读取失败。改用 loop.ogg。");
+                    } else if demo.fault == Fault::Binding {
+                        ui.label("walker_walk.anim.ron 图集绑定冲突。");
                     } else {
                         ui.label(error.to_string());
                     }
                 } else if status == Status::Ready {
-                    ui.weak("资源已通过检查。可以切换，也可以留在本页。");
+                    ui.weak("检查通过。确认切换或留在本页。");
                 } else {
                     ui.weak("当前面板仍可操作。按 Esc 取消。");
                 }
@@ -229,21 +314,23 @@ impl Panel {
             let (first, action) = match status {
                 Status::Idle => (
                     button(ui, &format!("准备 {next}"), true),
-                    Action::Start(next, false),
+                    Action::Start(next, Fault::None),
                 ),
                 Status::Loading => (button(ui, "取消准备", false), Action::Cancel),
                 Status::Ready => (button(ui, &format!("切换到 {next}"), true), Action::Confirm),
                 Status::Failed => (
                     button(
                         ui,
-                        if demo.limit {
+                        if demo.fault == Fault::Limit {
                             "恢复并重试"
+                        } else if demo.fault != Fault::None {
+                            "修正并重试"
                         } else {
                             "重试"
                         },
                         true,
                     ),
-                    Action::Retry,
+                    Action::Retry(next),
                 ),
             };
             let focus_fault = status == Status::Idle && demo.from_fault;
@@ -259,7 +346,7 @@ impl Panel {
                     fault.request_focus();
                 }
                 if active && fault.clicked() {
-                    demo.action.get_or_insert(Action::Start(next, true));
+                    demo.action.get_or_insert(Action::Start(next, Fault::Limit));
                 }
             } else if status != Status::Loading && button(ui, "留在本页", false).clicked() && active
             {
@@ -272,6 +359,19 @@ impl Panel {
                 ui.ctx().request_repaint();
             }
         });
+        if matches!(status, Status::Idle | Status::Loading) {
+            ui.weak("故障演练     M  缺少音频      W  片段错绑");
+            if active && ui.input(|i| i.modifiers.is_none()) {
+                for (key, fault) in [
+                    (egui::Key::M, Fault::Missing),
+                    (egui::Key::W, Fault::Binding),
+                ] {
+                    if ui.input(|i| i.key_pressed(key)) {
+                        demo.action.get_or_insert(Action::Start(next, fault));
+                    }
+                }
+            }
+        }
         demo.focus = false;
         ui.add_space(3.);
         ui.separator();
@@ -284,34 +384,81 @@ impl Scene for Panel {
         self.name
     }
     fn freezes_simulation(&self) -> bool {
-        true
+        self.name == "A"
     }
     fn on_enter(&mut self, w: &mut World) {
-        let images = w.resources.expect::<Assets<Image>>();
-        let (handle, src, channel) = if self.name == "A" {
-            let Some(key) = images.handle_by_path(SMALL) else {
-                return;
-            };
-            (key, Rect::from_min_size(Vec2::ZERO, Vec2::splat(8.)), 0)
+        let muted = w.resources.expect::<Demo>().muted;
+        if self.name == "B" {
+            if let (Some(atlas), Some(clip)) = (self.atlas, self.clip) {
+                let mut sprite = Sprite::new(atlas);
+                // 首帧绘制先于新场景的第一个固定步。
+                if let Some(first) = w
+                    .resources
+                    .expect::<Assets<AnimationClip>>()
+                    .get(clip)
+                    .and_then(|c| c.frames.first())
+                {
+                    sprite.frame = first.atlas_frame;
+                }
+                self.actor = Some(w.spawn((Animator::new(clip), sprite)));
+            }
+            if !muted && let Some(music) = self.music {
+                w.resources
+                    .expect_mut::<AudioQueue>()
+                    .play_music(music, true);
+            }
         } else {
-            let atlases = w.resources.expect::<Assets<Atlas>>();
-            let Some(atlas) = atlases.handle_by_path(ATLAS).and_then(|k| atlases.get(k)) else {
-                return;
-            };
-            (atlas.image, atlas.frames[0].src_px, 3)
-        };
-        if let Some(image) = images.get(handle) {
-            for (i, on) in self.sample.iter_mut().enumerate() {
-                let uv = Vec2::new((i % 8) as f32 + 0.5, (i / 8) as f32 + 0.5) / 8.;
-                let pos = src.min + src.size() * uv;
-                let offset = (pos.y as usize * image.width as usize + pos.x as usize) * 4;
-                *on = image.rgba.get(offset + channel).is_some_and(|v| *v > 127);
+            if !muted && self.music.is_some() {
+                w.resources.expect_mut::<AudioQueue>().stop_music();
+            }
+            let images = w.resources.expect::<Assets<Image>>();
+            if let Some(image) = self
+                .image
+                .or_else(|| images.handle_by_path(SMALL))
+                .and_then(|key| images.get(key))
+            {
+                for (i, on) in self.sample.iter_mut().enumerate() {
+                    *on = image.rgba.get(i * 4).is_some_and(|v| *v > 127);
+                }
             }
         }
     }
+    fn on_exit(&mut self, w: &mut World) {
+        if let Some(entity) = self.actor.take() {
+            let _ = w.despawn(entity);
+        }
+    }
     fn ui(&mut self, w: &mut World, ctx: &Context) {
-        let images = w.resources.expect::<Assets<Image>>().len();
-        let atlases = w.resources.expect::<Assets<Atlas>>().len();
+        let images = w.resources.expect::<Assets<Image>>();
+        let atlases = w.resources.expect::<Assets<Atlas>>();
+        if let Some(entity) = self.actor
+            && let Some(sprite) = w.get::<Sprite>(entity)
+            && let Some(atlas) = atlases.get(sprite.atlas)
+            && let Some(frame) = atlas.frames.get(sprite.frame)
+            && let Some(image) = images.get(atlas.image)
+        {
+            self.texture.get_or_insert_with(|| {
+                ctx.load_texture(
+                    ATLAS,
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width as usize, image.height as usize],
+                        &image.rgba,
+                    ),
+                    egui::TextureOptions::NEAREST,
+                )
+            });
+            let uv = |point: Vec2| {
+                egui::pos2(point.x / image.width as f32, point.y / image.height as f32)
+            };
+            self.uv = egui::Rect::from_min_max(uv(frame.src_px.min), uv(frame.src_px.max));
+        }
+        let registered = format!(
+            "已登记  图片 {}   图集 {}   动画 {}   音频 {}",
+            images.len(),
+            atlases.len(),
+            w.resources.expect::<Assets<AnimationClip>>().len(),
+            w.resources.expect::<Assets<AudioClip>>().len()
+        );
         let demo = w.resources.expect_mut::<Demo>();
         let mut theme = Theme::dark();
         if self.name == "B" {
@@ -336,7 +483,7 @@ impl Scene for Panel {
                             .max_height((screen.height() - 2. * pad - 32.).max(1.))
                             .min_scrolled_height(1.)
                             .show(ui, |ui| {
-                                self.body(ui, demo, theme, images, atlases);
+                                self.body(ui, demo, theme, &registered);
                             });
                     });
             });
@@ -390,6 +537,82 @@ mod tests {
             std::thread::yield_now();
         }
         r.frames(2);
+    }
+
+    #[test]
+    fn group_failures_recover_then_play_once_per_entry() {
+        let mut r = trellia::run_headless(build(&trellia::RunConfig::default()).unwrap());
+        r.frames(4);
+        for target in ["B", "A"] {
+            // 中途以另一清单取代原请求，旧结果不能使当前清单就绪。
+            tap(&mut r, Enter);
+            tap(&mut r, egui::Key::M);
+            finish(&mut r);
+            assert_eq!(status(&r), Status::Failed);
+            assert!(
+                r.app()
+                    .world()
+                    .resources
+                    .expect::<Demo>()
+                    .transition
+                    .error()
+                    .unwrap()
+                    .to_string()
+                    .contains("missing.ogg")
+            );
+            tap(&mut r, Enter);
+            finish(&mut r);
+            assert_eq!(status(&r), Status::Ready);
+            tap(&mut r, Escape);
+            tap(&mut r, egui::Key::W);
+            finish(&mut r);
+            assert_eq!(status(&r), Status::Failed);
+            assert!(
+                r.app()
+                    .world()
+                    .resources
+                    .expect::<Demo>()
+                    .transition
+                    .error()
+                    .unwrap()
+                    .to_string()
+                    .contains("walker_walk.anim.ron")
+            );
+            tap(&mut r, Enter);
+            finish(&mut r);
+            assert_eq!(status(&r), Status::Ready);
+            assert_eq!(
+                r.app()
+                    .world()
+                    .resources
+                    .expect::<Demo>()
+                    .transition
+                    .progress(),
+                (4, 4)
+            );
+            assert!(r.take_audio_log().is_empty());
+            tap(&mut r, Enter);
+            let w = r.app().world();
+            assert_eq!(w.resources.expect::<SceneStack>().top_name(), Some(target));
+            assert_eq!(w.resources.expect::<Assets<AnimationClip>>().len(), 1);
+            assert_eq!(w.resources.expect::<Assets<AudioClip>>().len(), 1);
+            if target == "B" {
+                assert!(matches!(
+                    r.take_audio_log().as_slice(),
+                    [AudioRequest::PlayMusic { looped: true, .. }]
+                ));
+                r.frames(20);
+                let w = r.app().world();
+                let mut sprites = w.query::<&Sprite>();
+                assert_eq!(sprites.iter().next().unwrap().frame, 1);
+            } else {
+                assert_eq!(w.query::<&Sprite>().iter().count(), 0);
+                assert!(matches!(
+                    r.take_audio_log().as_slice(),
+                    [AudioRequest::StopMusic]
+                ));
+            }
+        }
     }
 
     #[test]
