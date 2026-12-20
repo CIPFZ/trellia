@@ -17,7 +17,9 @@ pub enum LockMode {
 #[must_use = "丢弃将释放独占"]
 pub struct Lease {
     directory: Directory,
-    name: Name,
+    pub(super) name: Name,
+    #[cfg(test)]
+    pub(super) inject: fn(Stage, &Path) -> io::Result<usize>,
     pub(super) file: File,
     held: bool,
 }
@@ -80,6 +82,8 @@ impl Directory {
             name: name.clone(),
             file,
             held: true,
+            #[cfg(test)]
+            inject: |_, _| Ok(usize::MAX),
         };
         lease.check().map_err(|e| Fault {
             lock_created: created,

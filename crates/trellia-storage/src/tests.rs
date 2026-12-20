@@ -387,3 +387,5 @@ fn b4_post_acquisition_failure_releases_own_lock() {
         .unwrap();
     drop(copy);
 }
+
+mod publish;

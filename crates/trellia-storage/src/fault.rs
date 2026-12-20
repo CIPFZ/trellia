@@ -20,6 +20,26 @@ pub enum Stage {
     Lock,
     /// 显式释放。
     Unlock,
+    /// 核对计划。
+    Plan,
+    /// 独占创建临时件。
+    CreateTemp,
+    /// 写入计划字节。
+    Write,
+    /// 同步临时件。
+    FileSync,
+    /// 关闭写句柄后重新核实。
+    Prepare,
+    /// 发布前复核与无覆盖链接。
+    Link,
+    /// 正式复读。
+    Verify,
+    /// 目录同步前后的最终复核。
+    Confirm,
+    /// 清理本次临时名。
+    Cleanup,
+    /// 调用方在链接后停止。
+    Stop,
     /// 目录同步。
     Sync,
 }
@@ -48,12 +68,16 @@ pub enum Reason {
     Denied,
     /// 能力不足。
     Unsupported,
+    /// 与计划字节不符。
+    Mismatch,
+    /// 链接后由宿主显式停止。
+    Stopped,
     /// 其他系统错误。
     Io,
 }
 
 /// UC-88。保留可取得的原始 I/O 信息，不含路径或内容。
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Fault {
     /// 出错操作。

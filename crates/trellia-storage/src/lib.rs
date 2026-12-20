@@ -1,17 +1,19 @@
-//! UC-88。桌面专用本地目录的有界观察、复核、同步和非阻塞独占。
+//! UC-88。桌面专用本地目录的有界观察、复核、非阻塞独占与单记录无覆盖发布。
 //! 所有写者须协作并约定同一锁名。宿主负责授权、布局、累计预算和内容验证。
-//! 不提供发布、恢复决策、任意删除、远程盘保证或恶意目录置换防护。
+//! 不提供恢复决策、任意删除、远程盘保证或恶意目录置换防护。
 #![forbid(unsafe_code)]
 
 mod fault;
 mod lock;
 mod platform;
+mod publish;
 #[cfg(test)]
 mod tests;
 
 pub use fault::{Fault, Reason, Stage};
 pub use lock::{Lease, LockMode};
 use platform::{Key, handle, named};
+pub use publish::{Cleanup, Failure, Link, Linked, Plan, Prepared, Publication, Receipt, Verified};
 use std::{
     ffi::OsString,
     fs::{self, File},
