@@ -13,8 +13,7 @@ pub(in crate::dialogue) use profile::{PROFILE_TEXT, profile_visible};
 pub(super) mod local;
 use crate::dialogue::story_host::{LocalAction, LocalPhase, LocalView};
 
-pub(in crate::dialogue) const LOCAL_TEXT: &str =
-    "本地存档只读选择版本未核验第代处理中的刷新确认取消预览上一页下一页尚无0123456789/·";
+pub(in crate::dialogue) const LOCAL_TEXT: &str = "另存最新可见剩余正式临时本地存档只读选择版本未核验第代处理中的刷新确认取消预览上一页下一页尚无0123456789/·";
 
 #[cfg(test)]
 #[path = "story_ui_tests.rs"]

@@ -50,7 +50,7 @@ pub(super) fn key(ui: &mut DialogueUi, key: Key) -> bool {
     let i = ui.ctrl.selected;
     let tool = match (&v.phase, key) {
         (_, Key::Escape) => Tool::Cancel,
-        (LocalPhase::Preview { .. }, Key::Enter) => Tool::Confirm,
+        (LocalPhase::Preview { .. } | LocalPhase::Plan { .. }, Key::Enter) => Tool::Confirm,
         (LocalPhase::List, Key::Enter) => match v.generations.get(i) {
             Some(&g) => Tool::Version(g),
             None => return true,
@@ -97,6 +97,7 @@ pub(super) fn activate(ui: &mut DialogueUi, tool: Tool) -> bool {
         }
         (LocalPhase::Idle, _) => return false,
         (_, Tool::Cancel) => LocalAction::Cancel,
+        (LocalPhase::Plan { .. }, Tool::Confirm) => LocalAction::Publish,
         (LocalPhase::Preview { .. }, Tool::Confirm) => LocalAction::Confirm,
         (LocalPhase::List, Tool::Refresh) => LocalAction::List,
         (LocalPhase::List, Tool::Version(g)) => LocalAction::Select(g),
@@ -281,6 +282,33 @@ pub(in crate::dialogue::widget) fn draw(
                             );
                         }
                     }
+                }
+                LocalPhase::Plan {
+                    generation,
+                    node,
+                    remaining: (files, temps),
+                } => {
+                    line(
+                        &p,
+                        title,
+                        &format!("另存第 {generation} 代 · {node}"),
+                        &font,
+                        accent,
+                    );
+                    let rows = body.split_top_bottom_at_fraction(0.5);
+                    let seen = match v.generations.first() {
+                        Some(n) => format!("最新可见第 {n} 代 · 未核验"),
+                        None => "尚无存档".into(),
+                    };
+                    line(&p, rows.0, &seen, &font, ink);
+                    line(
+                        &p,
+                        rows.1,
+                        &format!("剩余 · 正式 {files}/64 · 临时 {temps}/16"),
+                        &font,
+                        ink,
+                    );
+                    button(Tool::Confirm, foot(1.), "确认另存", true);
                 }
                 LocalPhase::Preview {
                     generation,

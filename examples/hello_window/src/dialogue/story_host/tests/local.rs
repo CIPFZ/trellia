@@ -14,9 +14,15 @@ impl Temp {
         Self(dir)
     }
     fn demo(&self) -> Demo {
+        self.demo_with(KeyboardPolicy::Exclusive)
+    }
+    fn demo_with(&self, keyboard: KeyboardPolicy) -> Demo {
         let mut app = assemble(
             Arc::new(Chapter::from_ron(FOG).unwrap()),
-            DialogueConfig::default(),
+            DialogueConfig {
+                keyboard,
+                ..DialogueConfig::default()
+            },
         )
         .unwrap();
         attach_local(&mut app, &self.0).unwrap();
@@ -142,6 +148,7 @@ fn p5_corruption_needs_explicit_selection_and_fresh_head() {
     d.check("S1");
     if d.local().writable {
         d.io(Save);
+        d.io(Publish);
         assert_eq!(d.local().generations, [4, 3, 1]);
         assert!(d.local().message.contains("第 4 代"));
     }
@@ -157,6 +164,7 @@ fn p4_list_refresh_discovers_other_instance_without_advancing() {
     let mut other = dir.demo();
     if other.local().writable {
         other.io(Save);
+        other.io(Publish);
     } else {
         dir.put(1, &other.bytes());
     }
@@ -182,6 +190,8 @@ fn p4_same_frame_save_captures_only_committed_reading() {
     d.idle();
     d.finish_io();
     d.check("S2");
+    assert!(matches!(&d.local().phase, LocalPhase::Plan {generation:1,node,..} if node == "S2"));
+    d.io(Publish);
     assert_eq!(d.local().generations, [1]);
     assert!(d.local().message.contains("S2"));
     let host = d.world().resources.expect::<Host>();
@@ -205,7 +215,8 @@ fn p4_lost_receipt_cannot_report_cancel_or_retry() {
     if !d.local().writable {
         return;
     }
-    d.intent(Save);
+    d.io(Save);
+    d.intent(Publish);
     let h = d.0.app_mut().world_mut().resources.expect_mut::<Host>();
     h.local.as_mut().unwrap().lose_receipt();
     d.intent(Cancel);
@@ -240,4 +251,134 @@ fn p4_rejected_reading_cannot_save_old_position() {
     ));
     assert_eq!(d.view().ticket(), original);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn p1_save_requires_separate_confirmation_and_unchanged_observation() {
+    let dir = Temp::new("review");
+    let mut d = dir.demo();
+    if !d.local().writable {
+        return;
+    }
+    d.io(Save);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert!(!d.mailbox().local_action(Confirm));
+    assert!(!d.mailbox().local_action(Save));
+    d.intent(Cancel);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(d.local().message, "保存已取消");
+    assert!(!d.mailbox().local_action(Publish));
+    d.io(Save);
+    dir.put(1, &d.bytes());
+    d.io(Publish);
+    assert!(d.local().message.contains("刷新"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    d.io(List);
+    d.intent(Cancel);
+    d.io(Save);
+    d.mailbox().attempt += 1;
+    d.intent(Publish);
+    assert!(d.local().message.contains("过期"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn p1_shared_pointer_saves_then_restarts_and_restores_by_preview() {
+    use super::super::story_ui::Tool;
+    let dir = Temp::new("shared");
+    let mut d = dir.demo_with(KeyboardPolicy::Shared);
+    if !d.local().writable {
+        return;
+    }
+    d.tap(Key::S);
+    d.idle();
+    assert_eq!(d.local().phase, LocalPhase::Idle);
+    let body = d.ui().target_rect(Target::Body).unwrap().center();
+    d.frame([click(body), click(body)].concat());
+    d.idle();
+    d.idle();
+    d.check("C1");
+    d.click(Target::Story(Tool::Save));
+    d.idle();
+    d.finish_io();
+    assert!(matches!(
+        d.local().phase,
+        LocalPhase::Plan {
+            generation: 1,
+            remaining: (64, 16),
+            ..
+        }
+    ));
+    d.idle();
+    d.click(Target::Story(Tool::Confirm));
+    d.idle();
+    d.finish_io();
+    assert_eq!(d.local().message, "第 1 代已保存于 C1");
+    let bytes = d.bytes();
+    drop(d);
+
+    let mut d = dir.demo_with(KeyboardPolicy::Shared);
+    d.check("S1");
+    for tool in [Tool::Restore, Tool::Version(1)] {
+        d.idle();
+        d.click(Target::Story(tool));
+        d.idle();
+        d.finish_io();
+    }
+    d.check("S1");
+    assert!(!d.mailbox().local_action(Publish));
+    d.idle();
+    d.click(Target::Story(Tool::Confirm));
+    d.idle();
+    d.check("C1");
+    assert_eq!(d.bytes(), bytes);
+}
+
+#[test]
+fn p3_temporary_summary_does_not_make_temps_selectable() {
+    let dir = Temp::new("temps");
+    let extra = Temp::new("extra");
+    let mut d = dir.demo();
+    let bytes = d.bytes();
+    dir.put(5, &bytes);
+    let temp = |n: u64| dir.0.join(format!(".fog-v1-t{n:020}.tmp"));
+    fs::write(temp(1), []).unwrap();
+    fs::write(temp(2), &bytes).unwrap();
+    fs::hard_link(dir.0.join("fog-v1-g00000000000000000005.ron"), temp(3)).unwrap();
+    fs::hard_link(temp(2), extra.0.join("alias")).unwrap();
+    fs::write(temp(4), &bytes).unwrap();
+    d.io(List);
+    assert_eq!(d.local().generations, [5]);
+    assert!(d.local().message.contains("空1 孤立1 同物1 未知1"));
+    assert!(!d.mailbox().local_action(Select(2)));
+    d.io(Select(5));
+    d.intent(Confirm);
+    assert_eq!(d.bytes(), bytes);
+}
+
+#[test]
+fn p4_old_plan_after_cancel_cannot_publish_and_busy_requires_refresh() {
+    let dir = Temp::new("busy");
+    let mut d = dir.demo();
+    if !d.local().writable {
+        return;
+    }
+    let file = fs::File::create(dir.0.join("fog-v1.lock")).unwrap();
+    file.try_lock().unwrap();
+    d.io(List);
+    d.intent(Cancel);
+    d.io(Save);
+    d.io(Publish);
+    assert!(d.local().message.contains("另一实例"));
+    assert!(!d.local().writable);
+    drop(file);
+    assert!(!d.mailbox().local_action(Publish));
+    assert!(!d.mailbox().local_action(Save));
+    d.io(List);
+    d.intent(Cancel);
+    d.io(Save);
+    d.tap(Key::Escape);
+    d.idle();
+    assert!(!d.mailbox().local_action(Publish));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }

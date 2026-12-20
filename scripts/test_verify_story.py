@@ -24,7 +24,7 @@ def packages():
                      egui=["dep:trellia-egui", "dep:anyhow"], devtools=["dep:trellia-devtools"],
                      story=["dep:trellia-story"])
     facade["dependencies"].append(edge("trellia-story", True, []))
-    example = package("hello_window", "examples", story=["trellia/story", "dep:rand", "dep:winapi-util"])
+    example = package("hello_window", "examples", story=["trellia/story", "dep:rand", "dep:winapi-util", "dep:trellia-storage"])
     example["dependencies"].append(edge("trellia", False, ["egui"]))
     rand = dict(name="rand", req="^0.10.3", features=["std", "sys_rng"], target=None,
                 source="registry+https://github.com/rust-lang/crates.io-index", registry=None,
@@ -36,9 +36,12 @@ def packages():
         dict(rand, name="unicode-segmentation", req="^1.13.3", features=[], optional=False,
              uses_default_features=True),
     ])
+    example["dependencies"].append(edge("trellia-storage", True, []))
     core = package("trellia-core", "crates")
     core["dependencies"].append(dict(rand, optional=False, features=["std"]))
-    return [facade, example, package("trellia-story", "crates"), package("another", "examples"), core]
+    storage = package("trellia-storage", "crates")
+    storage["dependencies"].append(dict(example["dependencies"][2], optional=False))
+    return [facade, example, package("trellia-story", "crates"), package("another", "examples"), core, storage]
 
 
 class Admission(unittest.TestCase):
@@ -46,9 +49,58 @@ class Admission(unittest.TestCase):
         meta = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--frozen", "--no-deps", "--format-version", "1"]))
         example = next(p for p in meta["packages"] if p["name"] == "hello_window")
-        self.assertEqual(example["features"], {"story": ["trellia/story", "dep:rand", "dep:winapi-util"]})
+        self.assertEqual(example["features"], {"story": ["trellia/story", "dep:rand", "dep:winapi-util", "dep:trellia-storage"]})
         self.assertEqual(sorted((d["name"], d["target"]) for d in example["dependencies"] if d["optional"]),
-                         [("rand", None), ("winapi-util", "cfg(windows)")])
+                         [("rand", None), ("trellia-storage", None), ("winapi-util", "cfg(windows)")])
+
+    def test_uc88_storage_edges(self):
+        story.facade(Path.cwd(), packages())
+        for change in (dict(rename="alias"), dict(kind="dev"), dict(kind="build"), dict(optional=True),
+                       dict(target=None), dict(target="cfg(unix)"), dict(target="cfg(all(windows))"),
+                       dict(path="local"), dict(registry="mirror"), dict(source="git+url"), dict(req="*"),
+                       dict(features=["extra"]), dict(uses_default_features=False)):
+            pkgs = packages()
+            pkgs[-1]["dependencies"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
+        for change in (
+            lambda p: p.pop(),
+            lambda p: p.append(deepcopy(p[-1])),
+            lambda p: p[-1].update(manifest_path=p[0]["manifest_path"]),
+            lambda p: p[-1].update(source="registry+mirror"),
+            lambda p: p[-1]["features"].update(default=[]),
+            lambda p: p[-1]["dependencies"].clear(),
+            lambda p: p[-1]["dependencies"].append(p[-1]["dependencies"][0]),
+        ):
+            pkgs = packages()
+            change(pkgs)
+            with self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
+        for kind in (None, "dev", "build"):
+            for origin, target in ((-1, "trellia"), (-1, "serde"), (0, "trellia-storage"),
+                                   (1, "trellia-storage"), (3, "trellia-storage")):
+                pkgs = packages()
+                pkgs[origin]["dependencies"].append(dict(pkgs[0]["dependencies"][0], name=target,
+                    path=str(Path.cwd()/"crates"/target), kind=kind, rename="shadow", target="cfg(unix)"))
+                with self.subTest(kind=kind, target=target), self.assertRaises(ValueError):
+                    story.facade(Path.cwd(), pkgs)
+
+    def test_uc85_only_optional_story_storage(self):
+        for change in (dict(rename="alias"), dict(optional=False), dict(kind="dev"), dict(kind="build"),
+                       dict(target="cfg(windows)"), dict(path="local"), dict(source="git+url"),
+                       dict(features=["extra"]), dict(uses_default_features=False)):
+            pkgs = packages()
+            pkgs[1]["dependencies"][-1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
+
+    def test_uc88_platform_graph(self):
+        base = {"trellia-storage v0.1.0": set()}
+        story.storage_graph(base, False)
+        for graph, windows in ((base, True), (dict(base, extra=set()), False),
+                               ({**base, "winapi-util v0.1.11": set()}, False)):
+            with self.assertRaises(ValueError):
+                story.storage_graph(graph, windows)
 
     def test_profile_edges(self):
         for index, target in [(1, "cfg(unix)"), (2, None), (2, 'cfg(all(windows, target_arch = "x86"))')]:
@@ -163,12 +215,13 @@ class ProfileGraph(unittest.TestCase):
                   "rand v0.10.3": {"alloc", "std"}, "windows-sys v0.61.2": {"Win32"},
                   "windows-sys v0.52.0": {"Win32"}}
         after = {**before, "hello_window v0.1.0": {"story"}, "trellia v0.1.0": {"egui", "story"},
-                 "trellia-story v0.1.0": set(), "getrandom v0.4.3": {"std", "sys_rng"},
+                 "trellia-story v0.1.0": set(), "trellia-storage v0.1.0": set(), "getrandom v0.4.3": {"std", "sys_rng"},
                  "rand v0.10.3": {"alloc", "std", "sys_rng"}, "winapi-util v0.1.11": set(),
                  "windows-sys v0.61.2": {"Win32", "Win32_Storage", "Win32_Storage_FileSystem",
                                        "Win32_System_SystemInformation"}}
         story.story_delta(before, after, True, True)
         for change in (
+            lambda g: g.pop("trellia-storage v0.1.0"),
             lambda g: g.pop("winapi-util v0.1.11"),
             lambda g: g.update({"rand v0.10.4": set()}),
             lambda g: g["rand v0.10.3"].add("thread_rng"),

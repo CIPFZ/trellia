@@ -57,6 +57,7 @@ fn p2_publish_only_after_authorization_and_verify_bytes() {
         Error::Cancelled
     );
     assert!(store.scan().unwrap().generations.is_empty());
+    assert!(!dir.join(LOCK).exists());
     assert_eq!(permit.publishing(), None);
     let permit = Permit::default();
     let saved = store.save(&chapter, &snap, &empty, &permit).unwrap();
@@ -156,19 +157,29 @@ fn p3_budget_names_links_and_corrupt_head() {
     );
 }
 
+fn lock(dir: &Path) -> Result<Lease> {
+    Directory::open(dir)
+        .map_err(fault)?
+        .try_lock(&name(LOCK)?, LockMode::OpenOrCreate)
+        .map_err(fault)
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn p4_slot_lock_releases_despite_duplicate_handle() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
-    let held = lock(dir).unwrap();
-    // 同进程内复制的句柄不负责持锁，只有 held 负责释放这次独占。
-    let duplicate = held.file.try_clone().unwrap();
-    assert_eq!(lock(dir).unwrap_err(), Error::Busy);
+    let (store, listing) = Store::open(dir).unwrap();
+    let (held, auth, _) = store.acquire(&listing).unwrap();
+    // 这里复制额外的读写授权句柄。真正的锁句柄副本由 trellia-storage
+    // 的 b5_duplicates_do_not_own_exclusion 直接验证。
+    let duplicate = auth.try_clone().unwrap();
+    drop(auth);
+    assert!(matches!(lock(dir), Err(Error::Busy)));
     drop(held);
     let fresh = lock(dir).expect("短锁释放后应能立即重开");
     drop(duplicate);
-    assert_eq!(lock(dir).unwrap_err(), Error::Busy);
+    assert!(matches!(lock(dir), Err(Error::Busy)));
     drop(fresh);
     assert!(lock(dir).is_ok());
 }
@@ -303,38 +314,171 @@ fn p3_directory_changes_before_first_lock_never_create_a_lock() {
 
 #[test]
 fn p6_cleanup_warning_does_not_restore_missing_write_capability() {
-    use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, StorageFull, TimedOut, Unsupported};
-    for (kind, permanent) in [
-        (Unsupported, true),
-        (ReadOnlyFilesystem, true),
-        (PermissionDenied, true),
-        (StorageFull, false),
-        (TimedOut, false),
+    for error in [
+        Error::ReadOnly,
+        Error::Unavailable,
+        Error::Cancelled,
+        Error::Unconfirmed(5),
     ] {
         let scratch = Scratch::new();
-        let (store, before) = Store::open(&scratch.0).unwrap();
+        let (store, _) = Store::open(&scratch.0).unwrap();
         let worker = store.clone();
-        // 临时名已消失，清理无法确认。检查上层只收到 Cleanup 时槽仍记住禁写。
-        let mut temp = Temp {
-            store: &worker,
-            path: scratch.0.join(temporary(1)),
-            key: worker.key,
-            armed: true,
-        };
-        let failure = write_error(kind.into());
+        let result = worker.finish(Err(cleanup_error(error, Cleanup::Retained)));
         assert_eq!(
-            failure,
-            if permanent {
-                Error::ReadOnly
+            result.unwrap_err(),
+            if error == Error::Unconfirmed(5) {
+                Error::UnconfirmedCleanup(5)
             } else {
-                Error::Unavailable
+                Error::Cleanup
             }
         );
-        assert_eq!(temp.finish(Err(failure)), Err(Error::Cleanup));
-        assert_eq!(
-            store.scan().unwrap().writable,
-            before.writable && !permanent
-        );
+        assert!(!store.scan().unwrap().writable);
         assert!(!scratch.0.join(LOCK).exists());
     }
+}
+
+#[test]
+fn p3_reject_same_bytes_replacement_of_every_reviewed_object() {
+    let (chapter, snap) = progress();
+    for target in [formal(1), temporary(2), LOCK.to_owned()] {
+        let scratch = Scratch::new();
+        let spare = Scratch::new();
+        let path = scratch.0.join(&target);
+        let contents = if target == LOCK {
+            vec![]
+        } else {
+            snap.encode().unwrap()
+        };
+        fs::write(&path, &contents).unwrap();
+        let (store, seen) = Store::open(&scratch.0).unwrap();
+        if !seen.writable {
+            continue;
+        }
+        fs::rename(&path, spare.0.join("before")).unwrap();
+        fs::write(&path, &contents).unwrap();
+        let permit = Permit::default();
+        assert_eq!(
+            store.save(&chapter, &snap, &seen, &permit).unwrap_err(),
+            Error::Conflict
+        );
+        assert_eq!(permit.publishing(), None);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+        assert_eq!(fs::read(path).unwrap(), contents);
+    }
+}
+
+#[test]
+fn p6_extra_lock_link_stops_writes_but_data_alias_is_readable() {
+    let scratch = Scratch::new();
+    let spare = Scratch::new();
+    let (chapter, snap) = progress();
+    let bytes = snap.encode().unwrap();
+    let dir = &scratch.0;
+    fs::write(dir.join(formal(1)), &bytes).unwrap();
+    fs::hard_link(dir.join(formal(1)), dir.join(temporary(2))).unwrap();
+    let (_, first) = Store::open(dir).unwrap();
+    fs::write(dir.join(LOCK), []).unwrap();
+    fs::hard_link(dir.join(LOCK), spare.0.join("alias")).unwrap();
+    let (store, index) = Store::open(dir).unwrap();
+    assert!(!index.writable);
+    assert_eq!(store.load(&chapter, 1).unwrap().encode().unwrap(), bytes);
+    fs::remove_file(spare.0.join("alias")).unwrap();
+    assert!(!store.scan().unwrap().writable);
+    let (reopened, fresh) = Store::open(dir).unwrap();
+    assert_eq!(fresh.writable, first.writable);
+    if fresh.writable {
+        assert_eq!(
+            reopened
+                .save(&chapter, &snap, &fresh, &Permit::default())
+                .unwrap()
+                .generation,
+            2
+        );
+        assert_eq!(fs::read(dir.join(temporary(2))).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn p2_cancellation_while_holding_lease_aborts_private_temp_only() {
+    let scratch = Scratch::new();
+    let (chapter, snap) = progress();
+    let dir = &scratch.0;
+    fs::write(dir.join(temporary(1)), b"prior").unwrap();
+    let (store, before) = Store::open(dir).unwrap();
+    if !before.writable {
+        return;
+    }
+    let (mut lease, auth, mark) = store.acquire(&before).unwrap();
+    let permit = Permit::default();
+    assert!(permit.cancel());
+    let result = store.publish(
+        &chapter,
+        snap.encode().unwrap(),
+        &before,
+        &permit,
+        (&mut lease, auth, mark),
+    );
+    assert_eq!(result.unwrap_err(), Error::Cancelled);
+    assert_eq!(permit.publishing(), None);
+    assert!(lease.check().is_ok());
+    assert_eq!(fs::read(dir.join(temporary(1))).unwrap(), b"prior");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    assert!(!dir.join(formal(1)).exists());
+}
+
+#[test]
+fn p3_last_available_names_are_writable_exactly_once() {
+    let scratch = Scratch::new();
+    let (chapter, snap) = progress();
+    for i in 1..GENERATIONS {
+        fs::write(scratch.0.join(formal(i as u64)), b"old").unwrap();
+    }
+    for i in 1..TEMPORARIES {
+        fs::write(scratch.0.join(temporary(i as u64)), b"old").unwrap();
+    }
+    let (store, before) = Store::open(&scratch.0).unwrap();
+    assert_eq!(before.remaining(), (1, 1));
+    if !before.writable {
+        return;
+    }
+    let saved = store
+        .save(&chapter, &snap, &before, &Permit::default())
+        .unwrap();
+    assert_eq!(saved.generation, 64);
+    assert!(saved.listing.full && !saved.writable && !saved.temp_left);
+    assert_eq!(saved.listing.remaining(), (0, 1));
+    assert_eq!(store.scan().unwrap(), saved.listing);
+    assert_eq!(
+        store.load(&chapter, 64).unwrap().encode().unwrap(),
+        snap.encode().unwrap()
+    );
+    assert_eq!(
+        store
+            .save(&chapter, &snap, &saved.listing, &Permit::default())
+            .unwrap_err(),
+        Error::ReadOnly
+    );
+}
+
+#[test]
+fn p6_confirmed_save_with_cleanup_warning_stops_this_access() {
+    let scratch = Scratch::new();
+    let (store, before) = Store::open(&scratch.0).unwrap();
+    if !before.writable {
+        return;
+    }
+    let worker = store.clone();
+    // 这里只验证回执到访问状态的转换，双名清理故障由存储库另测。
+    let result = worker
+        .finish(Ok(Saved {
+            generation: 1,
+            temp_left: true,
+            writable: true,
+            listing: before,
+        }))
+        .unwrap();
+    assert_eq!(result.generation, 1);
+    assert!(result.temp_left && !result.writable && !result.listing.writable);
+    assert!(!store.scan().unwrap().writable);
+    assert!(Store::open(&scratch.0).unwrap().1.writable);
 }

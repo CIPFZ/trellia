@@ -1172,6 +1172,7 @@ version = "0.1.0"
 dependencies = [
  "rand",
  "trellia",
+ "trellia-storage",
  "unicode-segmentation",
  "winapi-util",
 ]
@@ -2949,6 +2950,13 @@ dependencies = [
  "egui",
  "log",
  "trellia-core",
+]
+
+[[package]]
+name = "trellia-storage"
+version = "0.1.0"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]

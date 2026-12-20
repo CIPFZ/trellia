@@ -8,7 +8,7 @@ use trellia::egui::Context;
 mod job;
 use job::{Job, Output, Work};
 
-pub(super) const MESSAGES: &str = "保存未能确认，请核对第代。未保存请打开读档刷新存档目录只读容量已满请更换专用目录已保存于损坏或不可用临时文件未清理异常保存已取消读档已取消操作未完成尚无存档已恢复正在发布请等待存档任务仍在结束读取失败目录已变化阅读未完成请重新操作请选择结局0123456789SCE";
+pub(super) const MESSAGES: &str = "保存未能确认，请核对第代。未保存请打开读档刷新存档目录只读容量已满请更换专用目录已保存于损坏或不可用临时文件未清理异常保存已取消读档已取消操作未完成尚无存档已恢复正在发布请等待存档任务仍在结束读取失败目录已变化阅读未完成请重新操作请选择结局0123456789SCE另一实例本次访问只读失联确认过期临时件空孤立同物未知·启动指定";
 
 pub(super) fn attach_local(app: &mut App, path: &Path) -> Result<(), String> {
     let resources = &mut app.world_mut().resources;
@@ -29,7 +29,7 @@ pub(super) fn attach_local(app: &mut App, path: &Path) -> Result<(), String> {
         seq: 0,
         root: None,
         job: None,
-        preview: None,
+        pending: None,
     });
     Ok(())
 }
@@ -90,7 +90,14 @@ impl StoryMailbox {
             (LocalPhase::Idle | LocalPhase::List, List) => matches!(self.slot, Slot::Idle),
             (LocalPhase::List, Select(g)) => view.generations.contains(&g),
             (LocalPhase::Preview { .. }, Confirm) => true,
-            (LocalPhase::Busy | LocalPhase::List | LocalPhase::Preview { .. }, Cancel) => true,
+            (LocalPhase::Plan { .. }, Publish) => view.writable && matches!(self.slot, Slot::Idle),
+            (
+                LocalPhase::Busy
+                | LocalPhase::List
+                | LocalPhase::Preview { .. }
+                | LocalPhase::Plan { .. },
+                Cancel,
+            ) => true,
             _ => false,
         };
         if valid {
@@ -102,18 +109,23 @@ impl StoryMailbox {
 }
 impl LocalView {
     fn new(listing: &Listing) -> Self {
+        let mut message = listing.temporary_summary().unwrap_or_default();
+        let issue = if listing.full {
+            "容量已满，请更换专用目录"
+        } else if !listing.writable {
+            "存档目录只读"
+        } else {
+            ""
+        };
+        if !message.is_empty() && !issue.is_empty() {
+            message.push('\n');
+        }
+        message.push_str(issue);
         Self {
             phase: LocalPhase::Idle,
             generations: listing.generations.clone(),
             writable: listing.writable,
-            message: if listing.full {
-                "容量已满，请更换专用目录"
-            } else if !listing.writable {
-                "存档目录只读"
-            } else {
-                ""
-            }
-            .into(),
+            message,
             epoch: 0,
         }
     }
@@ -138,7 +150,7 @@ pub(super) struct Disk {
     seq: u64,
     root: Option<Arc<Context>>,
     job: Option<Job>,
-    preview: Option<(Stamp, Box<Snapshot>)>,
+    pending: Option<(Stamp, Box<Snapshot>)>,
 }
 impl Disk {
     #[cfg(test)]
@@ -191,8 +203,18 @@ impl Disk {
             && let Some(current) = self.job.take()
         {
             if current.cancelled {
-                if matches!(result, Err(Error::Cleanup)) {
-                    view.show(LocalPhase::Idle, "未保存，临时文件未清理");
+                match result {
+                    Err(e @ (Error::Cleanup | Error::Disconnected)) => {
+                        self.failed(current.stamp.action, e, &mut view)
+                    }
+                    _ if matches!(
+                        current.stamp.action,
+                        LocalAction::Save | LocalAction::Publish
+                    ) =>
+                    {
+                        view.show(LocalPhase::Idle, "保存已取消")
+                    }
+                    _ => view.show(LocalPhase::Idle, "读档已取消"),
                 }
             } else if self.current(&current.stamp, m, chapter, session) {
                 self.deliver(&current.stamp, result, &mut view, session);
@@ -200,6 +222,7 @@ impl Disk {
                 view.show(LocalPhase::Idle, "操作未完成");
             }
         }
+        view.writable &= !self.store.disabled();
         m.local = Some(view);
     }
     fn start(
@@ -211,7 +234,22 @@ impl Disk {
         session: &Session,
     ) {
         let work = match action {
-            LocalAction::Save => Work::Save(Box::new(session.snapshot()), self.listing.clone()),
+            LocalAction::Save => Work::Review(Box::new(session.snapshot()), self.listing.clone()),
+            LocalAction::Publish => {
+                let Some((stamp, snapshot)) = self.pending.take() else {
+                    view.show(LocalPhase::Idle, "确认已过期");
+                    return;
+                };
+                if stamp.action != LocalAction::Save
+                    || !self.current(&stamp, m, chapter, session)
+                    || !matches!(&view.phase, LocalPhase::Plan { generation, node, .. }
+                        if Some(*generation) == self.listing.head().checked_add(1) && node == session.view().point().node())
+                {
+                    view.show(LocalPhase::Idle, "确认已过期");
+                    return;
+                }
+                Work::Save(snapshot, self.listing.clone())
+            }
             LocalAction::List => Work::List,
             LocalAction::Select(g) => Work::Select(g),
             _ => return,
@@ -241,19 +279,19 @@ impl Disk {
         }
     }
     fn cancel(&mut self, view: &mut LocalView) {
-        self.preview = None;
+        self.pending = None;
         if let Some(job) = self.job.as_mut() {
             if !job.permit.cancel() {
                 view.show(LocalPhase::Busy, "正在发布，请等待");
                 return;
             }
             job.cancelled = true;
-            if job.stamp.action == LocalAction::Save {
-                view.show(LocalPhase::Idle, "保存已取消");
-                return;
-            }
+            view.show(LocalPhase::Busy, "存档任务仍在结束");
+        } else if matches!(view.phase, LocalPhase::Plan { .. }) {
+            view.show(LocalPhase::Idle, "保存已取消");
+        } else {
+            view.show(LocalPhase::Idle, "读档已取消");
         }
-        view.show(LocalPhase::Idle, "读档已取消");
     }
     fn deliver(
         &mut self,
@@ -267,12 +305,26 @@ impl Disk {
             Err(error) => return self.failed(stamp.action, error, view),
         };
         match output {
+            Output::Plan(snapshot) => {
+                let Some(generation) = self.listing.head().checked_add(1) else {
+                    return self.failed(stamp.action, Error::ReadOnly, view);
+                };
+                self.pending = Some((stamp.clone(), snapshot));
+                view.show(
+                    LocalPhase::Plan {
+                        generation,
+                        node: session.view().point().node().to_owned(),
+                        remaining: self.listing.remaining(),
+                    },
+                    "本次启动指定目录",
+                );
+            }
             Output::List(listing) => {
                 self.listing = listing;
                 let updated = LocalView::new(&self.listing);
                 view.generations = updated.generations;
                 view.writable = updated.writable;
-                let message = if view.generations.is_empty() && view.writable {
+                let message = if view.generations.is_empty() && updated.message.is_empty() {
                     "尚无存档".into()
                 } else {
                     updated.message
@@ -283,7 +335,7 @@ impl Disk {
                 let LocalAction::Select(generation) = stamp.action else {
                     unreachable!()
                 };
-                self.preview = Some((stamp.clone(), snapshot));
+                self.pending = Some((stamp.clone(), snapshot));
                 view.show(
                     LocalPhase::Preview {
                         generation,
@@ -297,9 +349,8 @@ impl Disk {
                 let id = session.view().point().node();
                 let mut message = format!("第 {} 代已保存于 {id}", saved.generation);
                 if saved.temp_left {
-                    message.push_str("，临时文件未清理");
-                }
-                if saved.listing.full {
+                    message.push_str("，临时文件清理异常，本次访问只读");
+                } else if saved.listing.full {
                     message.push_str("。容量已满，请更换专用目录");
                 }
                 self.listing = saved.listing;
@@ -313,17 +364,21 @@ impl Disk {
         use LocalPhase::{Idle, List};
         match action {
             LocalAction::Select(g) => view.show(List, format!("第 {g} 代损坏或不可用")),
-            LocalAction::Save => {
+            LocalAction::Save | LocalAction::Publish => {
                 view.writable = false;
                 match error {
                     Error::Unconfirmed(_) | Error::UnconfirmedCleanup(_) => {
                         self.store.disable();
                         view.show(Idle, error.to_string());
                     }
-                    Error::Conflict | Error::Busy => {
-                        view.show(Idle, "未保存，目录已变化，请打开读档刷新")
+                    Error::Conflict => view.show(Idle, "未保存，目录已变化，请打开读档刷新"),
+                    Error::Busy => view.show(Idle, "未保存，另一实例正在保存，请打开读档刷新"),
+                    Error::ReadOnly => view.show(Idle, "未保存，存档目录只读"),
+                    Error::Cleanup => view.show(Idle, "未保存，临时文件清理异常，本次访问只读"),
+                    Error::Disconnected => {
+                        self.store.disable();
+                        view.show(Idle, "未保存，存档任务失联，本次访问只读");
                     }
-                    Error::Cleanup => view.show(Idle, "未保存，临时文件未清理，请打开读档刷新"),
                     _ => view.show(Idle, "未保存，请打开读档刷新"),
                 }
             }
@@ -341,7 +396,7 @@ impl Disk {
         session: &mut Session,
         outbox: &mut Vec<Notice>,
     ) {
-        let Some((stamp, snapshot)) = self.preview.take() else {
+        let Some((stamp, snapshot)) = self.pending.take() else {
             view.show(LocalPhase::Idle, "操作未完成");
             return;
         };

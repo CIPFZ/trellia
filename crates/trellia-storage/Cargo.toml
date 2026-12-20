@@ -1,0 +1,12 @@
+[package]
+name = "trellia-storage"
+description = "Trellia 专用本地目录的有界观察与独占"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target."cfg(windows)".dependencies]
+winapi-util.workspace = true

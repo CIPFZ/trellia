@@ -32,6 +32,7 @@ BACKENDS = {"trellia-egui", "trellia-headless"}
 
 # crate -> (允许的依赖集合, 规则说明)
 ALLOWED = {
+    "trellia-storage": ({"winapi-util"}, "ADR-051"),
     STORY: ({"serde", "ron"}, "ADR-041"),
     "trellia-animation": ({"glam"}, "ADR-030"),
     # R1：core 只允许 hecs / glam / rand / rand_pcg / serde / log / thiserror
@@ -58,7 +59,8 @@ EXAMPLE_ALLOWED = ({"trellia", "trellia-animation"} | FRAMEWORK | BACKENDS | COM
 EXAMPLE_EXTRA = {
     # ADR-034：对话框示例直接依赖扩展字素切分
     # ADR-048：仅 story 在 Windows 的句柄适配。完整声明（含 dev）由 story_dependencies 检查。
-    "hello_window": ({"unicode-segmentation", "winapi-util"}, "ADR-034/ADR-048"),
+    # ADR-052：仅 story 的本地手动槽，具体可选边由 story_dependencies 检查。
+    "hello_window": ({"unicode-segmentation", "winapi-util", "trellia-storage"}, "ADR-034/ADR-048/ADR-052"),
 }
 
 with open(sys.argv[1], encoding="utf-8") as f:

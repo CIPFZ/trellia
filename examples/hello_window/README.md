@@ -31,7 +31,7 @@ cargo run --locked --release -p hello_window --features story --example dialogue
 cargo run --locked --release -p hello_window --features story --example dialogue -- --story --save-dir "/absolute/path/to/fog"
 ```
 
-窗口显示“本地存档”时，按 S 或点“保存”追加一个版本。再次运行同一命令仍从开篇开始。按 L 或点“读档”，从新到旧选择一代，核对预览后确认。取消会留在原位置。最新一代损坏时可以另选旧代。从旧代保存仍追加新版本，不会覆盖原来的进度。
+窗口显示“本地存档”时，按 S 或点“保存”，核对位置、目标代及剩余额度后按 Enter 或点“确认另存”追加一个版本。按 Esc 或点“取消”可放弃计划。再次运行同一命令仍从开篇开始。按 L 或点“读档”，从新到旧选择一代，核对预览后确认。取消会留在原位置。最新一代损坏时可以另选旧代。从旧代保存仍追加新版本，不会覆盖原来的进度。
 
 保存未能确认时，请先从读档列表核对提示的代号。发生冲突时先重新打开读档列表，检查后再决定是否保存。目录满或不支持安全写入时仍可读取有效记录。详见[版本与失败处理](../../docs/story/local-slot.md)。
 

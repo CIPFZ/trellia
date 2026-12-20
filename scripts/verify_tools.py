@@ -61,6 +61,8 @@ def story_dependencies(meta):
     if "workspace_members" in meta or any(d["name"] == STORY
                                            for p in meta["packages"] for d in p["dependencies"]):
         verify_story.facade(root, meta["packages"])
+        storage = next(p for p in meta["packages"] if p["name"] == verify_story.STORAGE)
+        require(storage["id"] in meta["workspace_default_members"], "存储库必须为默认成员")
     expected = {"serde": ["derive"], "ron": []}
     deps = story["dependencies"]
     require(len(deps) == len(expected) and {d["name"] for d in deps} == expected.keys(),

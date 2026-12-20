@@ -9,11 +9,13 @@ use trellia::egui::{Context, ViewportId};
 pub(super) enum Work {
     List,
     Select(u64),
+    Review(Box<Snapshot>, Listing),
     Save(Box<Snapshot>, Listing),
 }
 pub(super) enum Output {
     List(Listing),
     Preview(Box<Snapshot>, String, String),
+    Plan(Box<Snapshot>),
     Saved(store::Saved),
 }
 type Delivery = Result<Output, Error>;
@@ -58,28 +60,35 @@ impl Job {
         let handle = std::thread::Builder::new()
             .name("story-slot".into())
             .spawn(move || {
-                let result = match work {
-                    Work::List => store.scan().map(Output::List),
-                    Work::Select(g) => store.load(&chapter, g).and_then(|snapshot| {
-                        let preview =
-                            Session::resume(chapter, &snapshot).map_err(|_| Error::Invalid)?;
-                        let point = preview.view().point();
-                        let text = if point.is_end() {
-                            "结局"
-                        } else if point.options().next().is_some() {
-                            "请选择"
-                        } else {
-                            point.text().ok_or(Error::Invalid)?
-                        };
-                        Ok(Output::Preview(
-                            Box::new(snapshot),
-                            point.node().into(),
-                            text.into(),
-                        ))
-                    }),
-                    Work::Save(snapshot, listing) => store
-                        .save(&chapter, &snapshot, &listing, &permission)
-                        .map(Output::Saved),
+                let result = if permission.cancelled() {
+                    Err(Error::Cancelled)
+                } else {
+                    match work {
+                        Work::Review(snapshot, listing) => {
+                            store.review(&listing).map(|()| Output::Plan(snapshot))
+                        }
+                        Work::List => store.scan().map(Output::List),
+                        Work::Select(g) => store.load(&chapter, g).and_then(|snapshot| {
+                            let preview =
+                                Session::resume(chapter, &snapshot).map_err(|_| Error::Invalid)?;
+                            let point = preview.view().point();
+                            let text = if point.is_end() {
+                                "结局"
+                            } else if point.options().next().is_some() {
+                                "请选择"
+                            } else {
+                                point.text().ok_or(Error::Invalid)?
+                            };
+                            Ok(Output::Preview(
+                                Box::new(snapshot),
+                                point.node().into(),
+                                text.into(),
+                            ))
+                        }),
+                        Work::Save(snapshot, listing) => store
+                            .save(&chapter, &snapshot, &listing, &permission)
+                            .map(Output::Saved),
+                    }
                 };
                 if let Some(tx) = &sender.tx {
                     let _ = tx.try_send(result);
@@ -104,7 +113,7 @@ impl Job {
             Err(TryRecvError::Disconnected) => Some(Err(self
                 .permit
                 .publishing()
-                .map_or(Error::Unavailable, Error::Unconfirmed))),
+                .map_or(Error::Disconnected, Error::Unconfirmed))),
         }
     }
     #[cfg(test)]
