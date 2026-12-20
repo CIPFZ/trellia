@@ -378,7 +378,7 @@ struct SlotLock {
     file: File,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for SlotLock {
     fn drop(&mut self) {
         // 避免复制的描述符延长独占。解锁失败时仍由 File 关闭句柄。

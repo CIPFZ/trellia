@@ -156,13 +156,13 @@ fn p3_budget_names_links_and_corrupt_head() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn p4_slot_lock_releases_despite_duplicate_handle() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let held = lock(dir).unwrap();
-    // 复制的描述符模拟子进程短暂继承，它不负责持锁。
+    // 同进程内复制的句柄不负责持锁，只有 held 负责释放这次独占。
     let duplicate = held.file.try_clone().unwrap();
     assert_eq!(lock(dir).unwrap_err(), Error::Busy);
     drop(held);
