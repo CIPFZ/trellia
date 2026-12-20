@@ -1172,6 +1172,7 @@ version = "0.1.0"
 dependencies = [
  "rand",
  "trellia",
+ "trellia-storage",
  "unicode-segmentation",
  "winapi-util",
 ]

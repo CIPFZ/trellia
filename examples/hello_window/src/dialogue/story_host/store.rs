@@ -1,16 +1,20 @@
 //! UC-85。仅内置章的手动槽。调用方提供可信本地专用目录，所有写者遵守同一锁协议。
 //! 以硬链接发布新代。目录同步只能证实平台接受了同步请求，不能保证突然掉电后仍可见。
 use std::{
+    collections::BTreeMap,
     fmt,
-    fs::{self, File, Metadata, OpenOptions, TryLockError},
-    io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
+    fs::{self, File, Metadata, OpenOptions},
+    io,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::SeqCst},
     },
 };
 use trellia::story::{Chapter, Snapshot};
+use trellia_storage::{
+    Cleanup, Directory, Failure, Fault, Lease, Link, LockMode, Name, Plan, Reason, Stage,
+};
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +28,7 @@ const TEMPORARIES: usize = 16;
 pub(super) enum Error {
     Invalid,
     Unavailable,
+    Disconnected,
     ReadOnly,
     Conflict,
     Busy,
@@ -37,6 +42,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid => f.write_str("请检查本地专用目录的绝对路径、文件布局或存档内容"),
+            Self::Disconnected => f.write_str("存档任务失联"),
             Self::Unavailable => f.write_str("无法访问存档，请检查目录和权限"),
             Self::ReadOnly => f.write_str("存档目录只读或已满"),
             Self::Conflict => f.write_str("存档目录有变动，请刷新"),
@@ -76,6 +82,9 @@ impl Permit {
     pub(super) fn publishing(&self) -> Option<u64> {
         (self.0.phase.load(SeqCst) == 2).then(|| self.0.target.load(SeqCst))
     }
+    pub(super) fn cancelled(&self) -> bool {
+        self.0.phase.load(SeqCst) == 1
+    }
     fn begin(&self, generation: u64) -> Result<()> {
         if self
             .0
@@ -95,10 +104,39 @@ pub(super) struct Listing {
     pub(super) generations: Vec<u64>,
     pub(super) writable: bool,
     pub(super) full: bool,
-    temps: Vec<u64>,
+    root_mode: u32,
+    lock: Option<Mark>,
+    files: BTreeMap<u64, Mark>,
+    temps: BTreeMap<u64, Mark>,
 }
 
 impl Listing {
+    pub(super) fn temporary_summary(&self) -> Option<String> {
+        if self.temps.is_empty() {
+            return None;
+        }
+        let (mut empty, mut orphan, mut shared, mut unknown) = (0, 0, 0, 0);
+        for t in self.temps.values() {
+            if self.files.values().any(|m| t.key == m.key) {
+                shared += 1;
+            } else if t.links != 1 {
+                unknown += 1;
+            } else if t.len == 0 {
+                empty += 1;
+            } else {
+                orphan += 1;
+            }
+        }
+        Some(format!(
+            "临时件 · 空{empty} 孤立{orphan} 同物{shared} 未知{unknown}"
+        ))
+    }
+    pub(super) fn remaining(&self) -> (usize, usize) {
+        (
+            GENERATIONS - self.files.len(),
+            TEMPORARIES - self.temps.len(),
+        )
+    }
     pub(super) fn head(&self) -> u64 {
         self.generations.first().copied().unwrap_or(0)
     }
@@ -127,326 +165,329 @@ fn number(name: &str, prefix: &str, suffix: &str) -> Result<u64> {
         .ok_or(Error::Invalid)
 }
 
+// 旧件只观察元数据，不要求打开每份正文，也不为 80 个名字长期持有句柄。
+// 观察值仅作分时复核，不是原子快照。根、独占及新件另由存储库保活。
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct Mark {
+    key: (u64, u64),
+    links: u64,
+    len: u64,
+    mode: u32,
+    readonly: bool,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(windows)]
+    created: u64,
+}
+
 #[cfg(unix)]
-fn key(m: &Metadata) -> (u64, u64) {
+fn mode(m: &Metadata) -> u32 {
     use std::os::unix::fs::MetadataExt;
-    (m.dev(), m.ino())
+    m.mode()
 }
 #[cfg(windows)]
-fn key(m: &Metadata) -> (u64, u64) {
-    // 仅作额外变化检测。创建时间不能代替文件身份，不抵御恶意并发置换。
+fn mode(m: &Metadata) -> u32 {
     use std::os::windows::fs::MetadataExt;
-    (m.creation_time(), u64::from(m.is_dir()))
+    m.file_attributes()
 }
-fn check(m: Metadata, dir: bool) -> Result<Metadata> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
+
+impl Mark {
+    fn named(path: &Path) -> Result<Self> {
+        let m = fs::symlink_metadata(path)?;
+        if !m.is_file() {
             return Err(Error::Invalid);
         }
-    }
-    if (dir && m.is_dir()) || (!dir && m.is_file()) {
-        Ok(m)
-    } else {
-        Err(Error::Invalid)
-    }
-}
-
-fn meta(path: &Path) -> Result<Metadata> {
-    check(fs::symlink_metadata(path)?, false)
-}
-
-fn check_dir(path: &Path) -> Result<Metadata> {
-    if !path.is_absolute()
-        || path.parent().is_none()
-        || path.as_os_str().as_encoded_bytes().starts_with(b"//")
-    {
-        return Err(Error::Invalid);
-    }
-    let mut prefix = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => return Err(Error::Invalid),
-            #[cfg(windows)]
-            Component::Prefix(p) if !matches!(p.kind(), std::path::Prefix::Disk(_)) => {
+        #[cfg(unix)]
+        {
+            Self::new(&m)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            if mode(&m) & 0x400 != 0 {
                 return Err(Error::Invalid);
             }
-            #[cfg(windows)]
-            Component::Normal(p) => {
-                let name = p.to_str().ok_or(Error::Invalid)?;
-                let stem = name
-                    .split('.')
-                    .next()
-                    .unwrap_or("")
-                    .trim_end()
-                    .to_ascii_uppercase();
-                if name.contains(':')
-                    || name.ends_with([' ', '.'])
-                    || matches!(
-                        stem.as_str(),
-                        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-                    )
-                    || ["COM", "LPT"].iter().any(|p| {
-                        stem.strip_prefix(p)
-                            .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
-                    })
-                {
-                    return Err(Error::Invalid);
-                }
-            }
-            _ => {}
-        }
-        prefix.push(part);
-        if matches!(part, Component::Normal(_)) {
-            check(fs::symlink_metadata(&prefix)?, true)?;
+            let f = OpenOptions::new()
+                .access_mode(0x80)
+                .custom_flags(0x0020_0000)
+                .open(path)?;
+            Self::handle(&f)
         }
     }
-    check(fs::symlink_metadata(path)?, true)
+
+    fn handle(file: &File) -> Result<Self> {
+        let m = file.metadata()?;
+        if !m.is_file() {
+            return Err(Error::Invalid);
+        }
+        Self::new(
+            &m,
+            #[cfg(windows)]
+            file,
+        )
+    }
+
+    fn new(m: &Metadata, #[cfg(windows)] file: &File) -> Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        #[cfg(unix)]
+        let (key, links) = ((m.dev(), m.ino()), m.nlink());
+        #[cfg(windows)]
+        let (key, links) = {
+            if mode(m) & 0x400 != 0 {
+                return Err(Error::Invalid);
+            }
+            let id = winapi_util::file::information(file)?;
+            (
+                (id.volume_serial_number(), id.file_index()),
+                id.number_of_links(),
+            )
+        };
+        if key.1 == 0 || links == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            key,
+            links,
+            len: m.len(),
+            mode: mode(m),
+            readonly: m.permissions().readonly(),
+            modified: m.modified()?,
+            #[cfg(unix)]
+            changed: (m.ctime(), m.ctime_nsec()),
+            #[cfg(windows)]
+            created: m.creation_time(),
+        })
+    }
 }
 
-#[derive(Clone, Debug)]
+fn name(s: &str) -> Result<Name> {
+    Name::parse(s).map_err(fault)
+}
+fn fault(f: Fault) -> Error {
+    match f.reason {
+        Reason::InvalidName
+        | Reason::InvalidType
+        | Reason::InvalidPath
+        | Reason::Limit
+        | Reason::Mismatch => Error::Invalid,
+        Reason::Conflict | Reason::Changed | Reason::Missing => Error::Conflict,
+        Reason::Busy => Error::Busy,
+        Reason::Denied | Reason::Unsupported
+            if matches!(
+                f.stage,
+                Stage::Lock | Stage::CreateTemp | Stage::Write | Stage::FileSync
+            ) =>
+        {
+            Error::ReadOnly
+        }
+        _ => Error::Unavailable,
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Store {
     dir: PathBuf,
-    key: (u64, u64),
+    root: Arc<Directory>,
     disabled: Arc<AtomicBool>,
 }
 
 impl Store {
     pub(super) fn open(path: &Path) -> Result<(Self, Listing)> {
-        let dir = check_dir(path)?;
         let store = Self {
-            dir: path.into(),
-            key: key(&dir),
+            root: Arc::new(Directory::open(path).map_err(fault)?),
+            dir: path.components().collect(),
             disabled: Arc::default(),
         };
         let listing = store.scan()?;
         Ok((store, listing))
     }
 
+    pub(super) fn disabled(&self) -> bool {
+        self.disabled.load(SeqCst)
+    }
+
     pub(super) fn disable(&self) {
         self.disabled.store(true, SeqCst);
     }
 
-    fn directory(&self) -> Result<Metadata> {
-        let md = check_dir(&self.dir)?;
-        if key(&md) != self.key {
-            return Err(Error::Conflict);
-        }
-        Ok(md)
-    }
-
-    fn confirm(&self) -> Result<()> {
-        let sync = |file: File| -> Result<()> {
-            if key(&check(file.metadata()?, true)?) != self.key {
-                return Err(Error::Conflict);
-            }
-            file.sync_all()?;
-            Ok(())
-        };
-        #[cfg(unix)]
-        {
-            sync(File::open(&self.dir)?)
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_FLAG_BACKUP_SEMANTICS 允许打开目录。必须实测目录同步。
-            let open = |write| {
-                OpenOptions::new()
-                    .read(true)
-                    .write(write)
-                    .custom_flags(0x02000000)
-                    .open(&self.dir)
-            };
-            // 仅在无法打开读写句柄时尝试只读句柄。实际同步失败不得重试为成功。
-            sync(open(true).or_else(|_| open(false))?)
-        }
-    }
-
     pub(super) fn scan(&self) -> Result<Listing> {
-        let md = self.directory()?;
-        let mut generations = Vec::new();
-        let mut temps = Vec::new();
+        self.layout(true)
+    }
+
+    fn layout(&self, sync: bool) -> Result<Listing> {
+        let names = self
+            .root
+            .list(GENERATIONS + TEMPORARIES + 1)
+            .map_err(fault)?;
+        let md = fs::symlink_metadata(&self.dir)?;
+        let mut files = BTreeMap::new();
+        let mut temps = BTreeMap::new();
+        let mut lock = None;
         let mut seen_temps = 0;
-        let mut read_only = md.permissions().readonly();
-        for (i, entry) in fs::read_dir(&self.dir)?.enumerate() {
-            if i > GENERATIONS + TEMPORARIES {
-                return Err(Error::Invalid);
-            }
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_str().ok_or(Error::Invalid)?;
+        for entry in names {
+            let name = entry.to_str().ok_or(Error::Invalid)?;
+            let path = self.dir.join(name);
             if name == LOCK {
-                let info = meta(&entry.path())?;
-                if info.len() != 0 {
+                let info = Mark::named(&path)?;
+                if info.len != 0 || lock.replace(info).is_some() {
                     return Err(Error::Invalid);
                 }
-                read_only |= info.permissions().readonly();
             } else if name.starts_with(".fog-v1-t") {
                 let token = number(name, ".fog-v1-t", ".tmp")?;
                 seen_temps += 1;
                 if seen_temps > TEMPORARIES {
                     return Err(Error::Invalid);
                 }
-                // 遵守协议的写者可能刚刚清理自己的临时名。仅对此类名容忍消失，仍计入扫描预算。
-                match fs::symlink_metadata(entry.path()) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    m => {
-                        check(m?, false)?;
+                // 另一写者可能刚清理自己的临时名。只对此类名容忍消失，仍计扫描预算。
+                let mark = match Mark::named(&path) {
+                    Err(Error::Unavailable)
+                        if fs::symlink_metadata(&path)
+                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+                    {
+                        continue;
                     }
+                    result => result?,
+                };
+                if temps.insert(token, mark).is_some() {
+                    return Err(Error::Invalid);
                 }
-                temps.push(token);
             } else {
-                generations.push(number(name, "fog-v1-g", ".ron")?);
-                meta(&entry.path())?;
+                let n = number(name, "fog-v1-g", ".ron")?;
+                if files.insert(n, Mark::named(&path)?).is_some() || files.len() > GENERATIONS {
+                    return Err(Error::Invalid);
+                }
             }
         }
-        generations.sort_unstable_by(|a, b| b.cmp(a));
-        temps.sort_unstable();
-        if generations.len() > GENERATIONS || generations.windows(2).any(|w| w[0] == w[1]) {
-            return Err(Error::Invalid);
-        }
-        let full = generations.len() == GENERATIONS
+        let generations: Vec<_> = files.keys().rev().copied().collect();
+        let full = files.len() == GENERATIONS
             || temps.len() == TEMPORARIES
             || generations.first() == Some(&u64::MAX);
-        if read_only || (!self.disabled.load(SeqCst) && self.confirm().is_err()) {
+        if md.permissions().readonly()
+            || lock.as_ref().is_some_and(|m| m.readonly || m.links != 1)
+            || (sync && !self.disabled() && self.root.sync().is_err())
+        {
             self.disable();
         }
         Ok(Listing {
             generations,
+            files,
             temps,
+            lock,
+            root_mode: mode(&md),
             full,
-            writable: !full && !self.disabled.load(SeqCst),
+            writable: !full && !self.disabled(),
         })
     }
 
     pub(super) fn load(&self, chapter: &Chapter, generation: u64) -> Result<Snapshot> {
-        if !self.scan()?.generations.contains(&generation) {
+        if !self.scan()?.files.contains_key(&generation) {
             return Err(Error::Invalid);
         }
-        decode(&self.dir.join(formal(generation)), chapter, None)
+        let record = self
+            .root
+            .read(&name(&formal(generation))?, LIMIT)
+            .map_err(fault)?;
+        Snapshot::decode(chapter, record.bytes()).map_err(|_| Error::Invalid)
     }
-}
 
-fn decode(path: &Path, chapter: &Chapter, plan: Option<&[u8]>) -> Result<Snapshot> {
-    let before = meta(path)?;
-    let file = File::open(path)?;
-    let opened = check(file.metadata()?, false)?;
-    if key(&opened) != key(&before) {
-        return Err(Error::Invalid);
-    }
-    let mut bytes = Vec::new();
-    file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
-    if bytes.len() > LIMIT || bytes.len() as u64 != opened.len() || plan.is_some_and(|p| p != bytes)
-    {
-        return Err(Error::Invalid);
-    }
-    Snapshot::decode(chapter, &bytes).map_err(|_| Error::Invalid)
-}
-
-fn create(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.read(true).write(true).create_new(true).open(path)
-}
-
-fn write_error(err: io::Error) -> Error {
-    match err.kind() {
-        io::ErrorKind::AlreadyExists => Error::Conflict,
-        io::ErrorKind::PermissionDenied
-        | io::ErrorKind::Unsupported
-        | io::ErrorKind::ReadOnlyFilesystem => Error::ReadOnly,
-        _ => Error::Unavailable,
-    }
-}
-
-fn check_lock(dir: &Path, file: &File) -> Result<()> {
-    let m = check(file.metadata()?, false)?;
-    if m.len() != 0 || key(&m) != key(&meta(&dir.join(LOCK))?) {
-        return Err(Error::Conflict);
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-struct SlotLock {
-    file: File,
-}
-
-#[cfg(any(unix, windows))]
-impl Drop for SlotLock {
-    fn drop(&mut self) {
-        // 避免复制的描述符延长独占。解锁失败时仍由 File 关闭句柄。
-        let _ = self.file.unlock();
-    }
-}
-
-fn lock(dir: &Path) -> Result<SlotLock> {
-    let path = dir.join(LOCK);
-    let file = match create(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            meta(&path)?;
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&path)
-                .map_err(write_error)?
+    pub(super) fn review(&self, expected: &Listing) -> Result<()> {
+        if !expected.writable || self.disabled() {
+            return Err(Error::ReadOnly);
         }
-        Err(e) => return Err(write_error(e)),
-    };
-    check_lock(dir, &file)?;
-    file.try_lock().map_err(|e| match e {
-        TryLockError::WouldBlock => Error::Busy,
-        TryLockError::Error(e) if cfg!(windows) && e.raw_os_error() == Some(33) => Error::Busy,
-        TryLockError::Error(_) => Error::ReadOnly,
-    })?;
-    Ok(SlotLock { file })
-}
-
-struct Temp<'a> {
-    store: &'a Store,
-    path: PathBuf,
-    key: (u64, u64),
-    armed: bool,
-}
-
-impl Temp<'_> {
-    fn owned(&self) -> bool {
-        self.store.directory().is_ok() && meta(&self.path).is_ok_and(|m| key(&m) == self.key)
-    }
-    fn finish(&mut self, result: Result<()>) -> Result<bool> {
-        // 清理失败可能覆盖原错误。先让所有槽持有者记住缺失的写入能力。
-        if result == Err(Error::ReadOnly) {
-            self.store.disable();
+        let now = self.scan()?;
+        if self.disabled() {
+            return Err(Error::ReadOnly);
         }
-        let temp_left = !self.cleanup();
-        match result {
-            Ok(()) => Ok(temp_left),
-            Err(Error::Unconfirmed(n)) if temp_left => Err(Error::UnconfirmedCleanup(n)),
-            Err(_) if temp_left => Err(Error::Cleanup),
-            Err(e) => Err(e),
+        if &now != expected {
+            return Err(Error::Conflict);
         }
+        Ok(())
     }
-    fn cleanup(&mut self) -> bool {
-        self.armed = false;
-        self.owned() && fs::remove_file(&self.path).is_ok()
-    }
-}
-impl Drop for Temp<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cleanup();
-        }
-    }
-}
 
-impl Store {
+    // 已有锁在取独占前和持有后都要真正打开读写。库只要求现有锁可读。
+    fn authorize(&self, expected: &Mark) -> Result<File> {
+        let path = self.dir.join(LOCK);
+        if Mark::named(&path)? != *expected {
+            return Err(Error::Conflict);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::PermissionDenied
+                | io::ErrorKind::Unsupported
+                | io::ErrorKind::ReadOnlyFilesystem => Error::ReadOnly,
+                _ => Error::Unavailable,
+            })?;
+        if Mark::handle(&file)? != *expected {
+            return Err(Error::Conflict);
+        }
+        Ok(file)
+    }
+
+    fn acquire(&self, expected: &Listing) -> Result<(Lease, File, Mark)> {
+        let prior = expected
+            .lock
+            .as_ref()
+            .map(|m| self.authorize(m))
+            .transpose()?;
+        let mode = if prior.is_some() {
+            LockMode::Existing
+        } else {
+            LockMode::CreateNew
+        };
+        let lease = self.root.try_lock(&name(LOCK)?, mode).map_err(fault)?;
+        let lock = Mark::named(&self.dir.join(LOCK))?;
+        if lock.readonly || lock.links != 1 || lock.len != 0 {
+            return Err(Error::ReadOnly);
+        }
+        if expected.lock.as_ref().is_some_and(|seen| seen != &lock) {
+            return Err(Error::Conflict);
+        }
+        if let Some(file) = prior
+            && Mark::handle(&file)? != lock
+        {
+            return Err(Error::Conflict);
+        }
+        let auth = self.authorize(&lock)?;
+        lease.check().map_err(fault)?;
+        Ok((lease, auth, lock))
+    }
+
+    // 只容许本次新增的锁、临时件和正式代。到达上限可完成本次写入。
+    fn held(
+        &self,
+        expected: &Listing,
+        lock: &Mark,
+        temp: Option<u64>,
+        new: Option<u64>,
+        sync: bool,
+    ) -> Result<Listing> {
+        let now = self.layout(sync)?;
+        if self.disabled() {
+            return Err(Error::ReadOnly);
+        }
+        let matches =
+            |before: &BTreeMap<u64, Mark>, after: &BTreeMap<u64, Mark>, added: Option<u64>| {
+                after.len() == before.len() + usize::from(added.is_some())
+                    && added.is_none_or(|n| !before.contains_key(&n) && after.contains_key(&n))
+                    && before.iter().all(|(n, m)| after.get(n) == Some(m))
+            };
+        if now.lock.as_ref() != Some(lock)
+            || expected.root_mode != now.root_mode
+            || !matches(&expected.files, &now.files, new)
+            || !matches(&expected.temps, &now.temps, temp)
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(now)
+    }
+
     pub(super) fn save(
         &self,
         chapter: &Chapter,
@@ -454,101 +495,122 @@ impl Store {
         expected: &Listing,
         permit: &Permit,
     ) -> Result<Saved> {
-        if !expected.writable || self.disabled.load(SeqCst) {
-            return Err(Error::ReadOnly);
+        if permit.cancelled() {
+            return Err(Error::Cancelled);
         }
-        let plan = snapshot.encode().map_err(|_| Error::Invalid)?;
-        // 首次建锁也会改变目录，先只读复核。取锁后仍须重新检查。
-        self.recheck(expected)?;
-        self.publish(chapter, &plan, expected, permit)
-            .inspect_err(|e| {
-                if matches!(
-                    e,
-                    Error::ReadOnly | Error::Unconfirmed(_) | Error::UnconfirmedCleanup(_)
-                ) {
-                    self.disable();
-                }
-            })
+        let bytes = snapshot.encode().map_err(|_| Error::Invalid)?;
+        self.review(expected)?;
+        if permit.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let (mut lease, auth, lock) = self.acquire(expected).inspect_err(|e| {
+            if *e == Error::ReadOnly {
+                self.disable();
+            }
+        })?;
+        let result = self.publish(chapter, bytes, expected, permit, (&mut lease, auth, lock));
+        // 在 Lease 释放之前让所有共享此访问的持有者看见停写状态。
+        self.finish(result)
     }
 
-    fn recheck(&self, expected: &Listing) -> Result<Listing> {
-        let listing = self.scan()?;
-        if listing.generations != expected.generations || listing.temps != expected.temps {
-            return Err(Error::Conflict);
+    fn finish(&self, mut result: Result<Saved>) -> Result<Saved> {
+        match &mut result {
+            Ok(saved) if saved.temp_left => {
+                self.disable();
+                saved.writable = false;
+                saved.listing.writable = false;
+            }
+            Err(
+                Error::ReadOnly
+                | Error::Unconfirmed(_)
+                | Error::UnconfirmedCleanup(_)
+                | Error::Cleanup,
+            ) => self.disable(),
+            _ => {}
         }
-        if !listing.writable {
-            return Err(Error::ReadOnly);
-        }
-        Ok(listing)
+        result
     }
 
     fn publish(
         &self,
         chapter: &Chapter,
-        plan: &[u8],
+        bytes: Vec<u8>,
         expected: &Listing,
         permit: &Permit,
+        (lease, auth, lock): (&mut Lease, File, Mark),
     ) -> Result<Saved> {
-        let held = lock(&self.dir)?;
-        let mut listing = self.recheck(expected)?;
-        let generation = listing.head().checked_add(1).ok_or(Error::ReadOnly)?;
-        let final_name = self.dir.join(formal(generation));
-        // 在 16 个固定名字中选一个空位。只创建新文件，绝不复用残留物。
+        let generation = expected.head().checked_add(1).ok_or(Error::ReadOnly)?;
         let token = (1..=TEMPORARIES as u64)
-            .find(|i| !listing.temps.contains(i))
+            .find(|i| !expected.temps.contains_key(i))
             .ok_or(Error::ReadOnly)?;
-        let path = self.dir.join(temporary(token));
-        let mut file = create(&path).map_err(write_error)?;
-        let mut temp = Temp {
-            store: self,
-            path,
-            key: key(&file.metadata().map_err(|_| Error::Cleanup)?),
-            armed: true,
+        let plan = Plan::new(
+            name(&temporary(token))?,
+            name(&formal(generation))?,
+            bytes,
+            LIMIT,
+        )
+        .map_err(fault)?;
+        let translate = |f: Failure| {
+            let primary = match (f.link, f.fault.reason) {
+                (Link::NotCalled, _) => fault(f.fault),
+                (Link::Rejected, Reason::Conflict) => Error::Conflict,
+                (Link::Rejected, Reason::Unsupported) => Error::ReadOnly,
+                _ => Error::Unconfirmed(generation),
+            };
+            cleanup_error(primary, f.cleanup)
         };
-        let link = || -> Result<()> {
-            file.write_all(plan).map_err(write_error)?;
-            file.sync_all().map_err(write_error)?;
-            drop(file);
-            decode(&temp.path, chapter, Some(plan))?;
-            listing.temps.push(token);
-            listing.temps.sort_unstable();
-            let current = self.scan()?;
-            if current.generations != listing.generations
-                || current.temps != listing.temps
-                || !temp.owned()
-            {
+        self.held(expected, &lock, None, None, true)?;
+        let prepared = lease.prepare(plan).map_err(translate)?;
+        let authorize = || {
+            Snapshot::decode(chapter, prepared.bytes()).map_err(|_| Error::Invalid)?;
+            self.held(expected, &lock, Some(token), None, true)?;
+            self.root
+                .recheck(prepared.temp(), prepared.temp_object())
+                .map_err(fault)?;
+            if Mark::handle(&auth)? != lock || Mark::named(&self.dir.join(LOCK))? != lock {
                 return Err(Error::Conflict);
             }
-            check_lock(&self.dir, &held.file)?;
-            if self.disabled.load(SeqCst) {
+            // 最后一次核实授权句柄后才释放。独占仍由 Lease 持有。
+            drop(auth);
+            if self.disabled() {
                 return Err(Error::ReadOnly);
             }
             permit.begin(generation)?;
-            fs::hard_link(&temp.path, &final_name).map_err(|e| match e.kind() {
-                io::ErrorKind::AlreadyExists => Error::Conflict,
-                io::ErrorKind::Unsupported => Error::ReadOnly,
-                _ if cfg!(windows) && matches!(e.raw_os_error(), Some(80 | 183)) => Error::Conflict,
-                _ => Error::Unconfirmed(generation),
-            })
+            self.held(expected, &lock, Some(token), None, false)?;
+            Ok(())
         };
-        let result = link();
-        let temp_left = temp.finish(result)?;
-        let uncertain = if temp_left {
-            Error::UnconfirmedCleanup(generation)
-        } else {
-            Error::Unconfirmed(generation)
-        };
-        // 发布后任何失败都不能报“未保存”。锁持续到重读正式名及目录确认结束。
-        decode(&final_name, chapter, Some(plan)).map_err(|_| uncertain)?;
-        let listing = self.scan().map_err(|_| uncertain)?;
-        if self.disabled.load(SeqCst) || listing.head() != generation {
-            return Err(uncertain);
+        if let Err(e) = authorize() {
+            return Err(cleanup_error(e, prepared.abort()));
         }
+        let mut linked = prepared.publish().map_err(translate)?;
+        let temp_left = linked.cleanup_temp() != Cleanup::Removed;
+        let verified = linked.verify().map_err(translate)?;
+        if Snapshot::decode(chapter, verified.bytes()).is_err() {
+            return Err(translate(verified.stop()));
+        }
+        let Ok(listing) = self.held(
+            expected,
+            &lock,
+            temp_left.then_some(token),
+            Some(generation),
+            false,
+        ) else {
+            return Err(translate(verified.stop()));
+        };
+        let receipt = verified.confirm().map_err(translate)?;
         Ok(Saved {
             generation,
-            temp_left,
+            temp_left: receipt.cleanup != Cleanup::Removed,
             writable: listing.writable,
             listing,
         })
+    }
+}
+
+fn cleanup_error(primary: Error, cleanup: Cleanup) -> Error {
+    match (primary, cleanup) {
+        (_, Cleanup::Removed | Cleanup::NotCreated) => primary,
+        (Error::Unconfirmed(n), _) => Error::UnconfirmedCleanup(n),
+        _ => Error::Cleanup,
     }
 }

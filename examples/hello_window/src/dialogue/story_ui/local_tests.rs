@@ -224,3 +224,34 @@ fn p_local_storage_and_overlay_share_only_one_modal() {
         }
     }
 }
+
+#[test]
+fn p_local_plan_requires_fresh_input_even_at_max_generation() {
+    for keyboard in [KeyboardPolicy::Exclusive, KeyboardPolicy::Shared] {
+        let mut run = launch(keyboard);
+        let plan = LocalPhase::Plan {
+            generation: u64::MAX,
+            node: "S1".into(),
+            remaining: (1, 1),
+        };
+        update(&mut run, plan.clone());
+        frame(&mut run, tap(Key::Enter));
+        assert_eq!(request(&mut run), None);
+        frame(&mut run, vec![]);
+        let p = position(&run, Tool::Confirm);
+        frame(&mut run, vec![Event::PointerMoved(p), click(p, true)]);
+        update(&mut run, plan);
+        frame(&mut run, vec![click(p, false)]);
+        assert_eq!(request(&mut run), None);
+        frame(&mut run, vec![]);
+        if keyboard == KeyboardPolicy::Shared {
+            press(&mut run, Tool::Confirm);
+        } else {
+            frame(
+                &mut run,
+                [tap(Key::Enter), tap(Key::Enter), tap(Key::Escape)].concat(),
+            );
+        }
+        assert_eq!(request(&mut run), Some(LocalAction::Publish));
+    }
+}

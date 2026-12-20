@@ -24,7 +24,7 @@ def packages():
                      egui=["dep:trellia-egui", "dep:anyhow"], devtools=["dep:trellia-devtools"],
                      story=["dep:trellia-story"])
     facade["dependencies"].append(edge("trellia-story", True, []))
-    example = package("hello_window", "examples", story=["trellia/story", "dep:rand", "dep:winapi-util"])
+    example = package("hello_window", "examples", story=["trellia/story", "dep:rand", "dep:winapi-util", "dep:trellia-storage"])
     example["dependencies"].append(edge("trellia", False, ["egui"]))
     rand = dict(name="rand", req="^0.10.3", features=["std", "sys_rng"], target=None,
                 source="registry+https://github.com/rust-lang/crates.io-index", registry=None,
@@ -36,6 +36,7 @@ def packages():
         dict(rand, name="unicode-segmentation", req="^1.13.3", features=[], optional=False,
              uses_default_features=True),
     ])
+    example["dependencies"].append(edge("trellia-storage", True, []))
     core = package("trellia-core", "crates")
     core["dependencies"].append(dict(rand, optional=False, features=["std"]))
     storage = package("trellia-storage", "crates")
@@ -48,9 +49,9 @@ class Admission(unittest.TestCase):
         meta = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--frozen", "--no-deps", "--format-version", "1"]))
         example = next(p for p in meta["packages"] if p["name"] == "hello_window")
-        self.assertEqual(example["features"], {"story": ["trellia/story", "dep:rand", "dep:winapi-util"]})
+        self.assertEqual(example["features"], {"story": ["trellia/story", "dep:rand", "dep:winapi-util", "dep:trellia-storage"]})
         self.assertEqual(sorted((d["name"], d["target"]) for d in example["dependencies"] if d["optional"]),
-                         [("rand", None), ("winapi-util", "cfg(windows)")])
+                         [("rand", None), ("trellia-storage", None), ("winapi-util", "cfg(windows)")])
 
     def test_uc88_storage_edges(self):
         story.facade(Path.cwd(), packages())
@@ -83,6 +84,15 @@ class Admission(unittest.TestCase):
                     path=str(Path.cwd()/"crates"/target), kind=kind, rename="shadow", target="cfg(unix)"))
                 with self.subTest(kind=kind, target=target), self.assertRaises(ValueError):
                     story.facade(Path.cwd(), pkgs)
+
+    def test_uc85_only_optional_story_storage(self):
+        for change in (dict(rename="alias"), dict(optional=False), dict(kind="dev"), dict(kind="build"),
+                       dict(target="cfg(windows)"), dict(path="local"), dict(source="git+url"),
+                       dict(features=["extra"]), dict(uses_default_features=False)):
+            pkgs = packages()
+            pkgs[1]["dependencies"][-1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                story.facade(Path.cwd(), pkgs)
 
     def test_uc88_platform_graph(self):
         base = {"trellia-storage v0.1.0": set()}
@@ -205,12 +215,13 @@ class ProfileGraph(unittest.TestCase):
                   "rand v0.10.3": {"alloc", "std"}, "windows-sys v0.61.2": {"Win32"},
                   "windows-sys v0.52.0": {"Win32"}}
         after = {**before, "hello_window v0.1.0": {"story"}, "trellia v0.1.0": {"egui", "story"},
-                 "trellia-story v0.1.0": set(), "getrandom v0.4.3": {"std", "sys_rng"},
+                 "trellia-story v0.1.0": set(), "trellia-storage v0.1.0": set(), "getrandom v0.4.3": {"std", "sys_rng"},
                  "rand v0.10.3": {"alloc", "std", "sys_rng"}, "winapi-util v0.1.11": set(),
                  "windows-sys v0.61.2": {"Win32", "Win32_Storage", "Win32_Storage_FileSystem",
                                        "Win32_System_SystemInformation"}}
         story.story_delta(before, after, True, True)
         for change in (
+            lambda g: g.pop("trellia-storage v0.1.0"),
             lambda g: g.pop("winapi-util v0.1.11"),
             lambda g: g.update({"rand v0.10.4": set()}),
             lambda g: g["rand v0.10.3"].add("thread_rng"),

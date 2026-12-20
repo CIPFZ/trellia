@@ -25,6 +25,8 @@ LEGACY = {
 REQUIRED = {
     LIB + "/dialogue::widget::story_ui::tests::h2_restore_retained_text_and_reject_stale_press",
     LIB + "/dialogue::story_host::tests::round_trip_via_ui",
+    LIB + "/dialogue::story_host::tests::local::p1_shared_pointer_saves_then_restarts_and_restores_by_preview",
+    LIB + "/dialogue::story_host::store::tests::p3_reject_same_bytes_replacement_of_every_reviewed_object",
     DIALOGUE + "/tests::uc86_profile_entry",
     LIB + "/dialogue::story_host::profile::tests::uc86_confirm_and_resume",
 }
@@ -68,10 +70,10 @@ def profile_files(root, example, lock):
 
 def profile_edges(packages, local):
     example = local[EXAMPLE]
-    require(example["features"] == {"story": ["trellia/story", "dep:rand", "dep:winapi-util"]},
+    require(example["features"] == {"story": ["trellia/story", "dep:rand", "dep:winapi-util", "dep:trellia-storage"]},
             "示例 story 转发或默认值异常")
     require(sorted(d["name"] for d in example["dependencies"]) ==
-            ["rand", FACADE, "unicode-segmentation", "winapi-util"], "示例直接依赖异常")
+            ["rand", FACADE, STORAGE, "unicode-segmentation", "winapi-util"], "示例直接依赖异常")
     expected = {
         (STORAGE, "winapi-util"): ("^0.1.11", "cfg(windows)", False, True, []),
         (EXAMPLE, "rand"): ("^0.10.3", None, True, False, ["std", "sys_rng"]),
@@ -126,8 +128,9 @@ def facade(root, packages):
     for pkg in packages:
         for dep in pkg["dependencies"]:
             name = dep["name"]
-            require(name != STORAGE and not (dep.get("path") and
-                    Path(dep["path"]).resolve() == root/"crates"/STORAGE), f"{pkg['name']} 反向依赖 {STORAGE}")
+            if name == STORAGE or (dep.get("path") and Path(dep["path"]).resolve() == root/"crates"/STORAGE):
+                require(name == STORAGE and pkg is local[EXAMPLE], f"{pkg['name']} 反向依赖 {STORAGE}")
+                edges.append((dep, STORAGE))
             if name == STORY or (dep.get("path") and Path(dep["path"]).resolve() == root/"crates"/STORY):
                 require(name == STORY and pkg is local[FACADE], f"{pkg['name']} 反向依赖 {STORY}")
                 edges.append((dep, STORY))
@@ -140,9 +143,9 @@ def facade(root, packages):
                         (pkg is local[EXAMPLE] or
                          all(not switches.intersection(flags) for flags in pkg["features"].values())),
                         f"{pkg['name']} 越权开启 {name}/story")
-    require(sorted(n for _, n in edges) == [FACADE, STORY], "story 可选边或转发边缺少或重复")
+    require(sorted(n for _, n in edges) == [FACADE, STORAGE, STORY], "story 可选边或转发边缺少或重复")
     for d, name in edges:
-        optional = name == STORY
+        optional = name in (STORY, STORAGE)
         require(d["optional"] == optional and d["uses_default_features"] == optional
                 and d["features"] == ([] if optional else ["egui"])
                 and d["kind"] is None and d["target"] is None and d["rename"] is None
@@ -214,6 +217,7 @@ def story_delta(before, after, example, windows):
             "story 关闭时已引入资料依赖")
     if example:
         expected["hello_window v0.1.0"] = {"story"}
+        expected["trellia-storage v0.1.0"] = set()
         expected["rand v0.10.3"] = {"alloc", "std", "sys_rng"}
         expected["getrandom v0.4.3"] = {"std", "sys_rng"}
         if windows:
@@ -250,7 +254,7 @@ def resolved_profile(meta, graph, enabled, windows):
     deps = [packages[d["pkg"]]["name"] for d in nodes[0]["deps"]]
     expected = [FACADE, "unicode-segmentation"]
     if enabled:
-        expected.append("rand")
+        expected.extend(["rand", STORAGE])
         if windows:
             expected.append("winapi-util")
     require(sorted(deps) == sorted(expected), f"目标实际启用的示例依赖异常 {deps}")
@@ -332,6 +336,7 @@ def matrix(report):
                 names = {key.split()[0] for key in graph}
                 item["normal"] = sorted(names)
                 require({package, FACADE} <= names and (STORY in names) == enabled, "story 依赖异常")
+                require((STORAGE in names) == (enabled and example), "本地槽存储依赖异常")
                 for dep in ("trellia-egui", "eframe", "rodio"):
                     require((dep in names) == (mode in ("default", "egui", "dialogue")),
                             f"窗口依赖异常 {dep}")

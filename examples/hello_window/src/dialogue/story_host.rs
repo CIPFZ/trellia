@@ -235,6 +235,11 @@ pub(super) enum LocalPhase {
     Idle,
     Busy,
     List,
+    Plan {
+        generation: u64,
+        node: String,
+        remaining: (usize, usize),
+    },
     Preview {
         generation: u64,
         node: String,
@@ -252,6 +257,7 @@ pub(super) struct LocalView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LocalAction {
     Save,
+    Publish,
     List,
     Select(u64),
     Confirm,
