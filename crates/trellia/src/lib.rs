@@ -1,6 +1,6 @@
 //! # trellia
 //!
-//! 职责：门面 crate，re-export 各框架 crate 并提供 `prelude`，统一后端入口并组合可取消的场景准备（UC-30～32、UC-60、UC-62）。
+//! 职责：门面 crate，re-export 各框架 crate 并提供 `prelude`，统一后端入口并组合可取消的场景准备（UC-30～32、UC-51、UC-53、UC-60、UC-62）。
 //!
 //! Feature：`egui`（默认，egui 窗口后端）、`devtools`（默认，调试面板）。
 //!

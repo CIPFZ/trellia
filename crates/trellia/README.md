@@ -1,6 +1,6 @@
 # trellia
 
-统一导出各模块，提供 prelude、窗口和无窗口运行入口。用 [transition](../../docs/crates/trellia.md#可取消的场景切换) 准备图片和图集，在帧末替换场景。
+统一导出各模块，提供 prelude、窗口和无窗口运行入口。用 [transition](../../docs/crates/trellia.md#可取消的场景切换) 准备图片和图集，或用[场景资源清单](../../docs/scene-assets.md)一起准备动画和音频，确认后在帧末替换场景。
 
 可选功能 `story` 导出 `trellia::story`，默认关闭。章节、会话和快照请从该路径导入。
 

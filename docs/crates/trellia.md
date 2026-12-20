@@ -22,6 +22,8 @@ assert_eq!(runner.app().world().resources.expect::<Time>().fixed_tick, 3);
 
 ## 可取消的场景切换
 
+要把序列帧动画和音频一起交给新场景，请使用[场景资源清单](../scene-assets.md)。下面的原入口只准备图片和图集。
+
 按顺序安装 `AssetsPlugin`、`GfxPlugin` 和 `ScenePlugin`。在当前场景运行期间，用同一资产根创建一个 `trellia::transition::SceneTransition` 并跨帧保留。用法见[完整示例](../../examples/hello_window/examples/scene_transition.rs)。
 
 ```rust,no_run

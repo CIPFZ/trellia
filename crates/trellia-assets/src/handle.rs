@@ -66,6 +66,7 @@ use std::sync::{Arc, OnceLock};
 pub struct Assets<T: Asset> {
     items: Vec<T>,
     by_path: HashMap<String, Handle<T>>,
+    id: OnceLock<TableId>,
     // 仅在图片后端第一次查询或显式替换时创建，其他资产不分配版本表。
     versions: OnceLock<Box<Versions>>,
 }
@@ -75,12 +76,19 @@ impl<T: Asset> Default for Assets<T> {
         Self {
             items: Vec::new(),
             by_path: HashMap::new(),
+            id: OnceLock::new(),
             versions: OnceLock::new(),
         }
     }
 }
 
 impl<T: Asset> Assets<T> {
+    /// 按需取得本表的身份。新增、修改条目不改变身份，内容须另行核对（UC-31）。
+    #[must_use]
+    pub fn table_id(&self) -> &TableId {
+        self.id.get_or_init(|| TableId(Arc::new(())))
+    }
+
     /// 添加资产并返回新句柄。
     pub fn add(&mut self, item: T) -> Handle<T> {
         let handle = Handle::new(self.items.len() as u32);
@@ -153,6 +161,17 @@ impl<T: Asset> Assets<T> {
             .map(|(i, item)| (Handle::new(i as u32), item))
     }
 }
+
+/// 进程内的表身份。克隆只保留标记，不持有资产数据（UC-31）。
+#[derive(Clone, Debug)]
+pub struct TableId(Arc<()>);
+
+impl PartialEq for TableId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for TableId {}
 
 /// 仅用于比较同一进程内的图片来源，不持有图片数据，不可作为持久标识（UC-31）。
 #[derive(Clone, Debug, Default)]

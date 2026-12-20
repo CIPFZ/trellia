@@ -65,10 +65,11 @@ cargo run --locked --release -p hello_window --features story --example dialogue
 
 ## 场景切换
 
-运行 `cargo run --locked -p hello_window --example scene_transition`。中文字体设置同上。使用现有的[棋盘图片和四帧图集](../../assets/demo/SOURCES.md)。也可以把这三个文件连同 `assets/demo/` 层级放在可执行文件旁。
+运行 `cargo run --locked -p hello_window --example scene_transition`。在命令末尾加 ` -- --mute` 可静音，仍会检查音频。中文字体设置同上。使用[已有素材](../../assets/demo/SOURCES.md)，打包时在可执行文件旁的 `assets/demo/` 放入 `placeholder_8x8.png`、`walker.png`、`walker.atlas.ron`、`walker_walk.anim.ron` 和 `loop.ogg`。
 
-1. 在 A 点「计数 +1」，再点「准备 B」。图片和图集逐项检查，示例每隔约半秒接收一项。准备中或就绪后按 Esc 取消，原页计数仍在，还能继续增加。
-2. 点「演练超限」，查看 `walker.png` 超过模拟上限 8 px 的错误。点「恢复并重试」，就绪后选择「切换到 B」。B 使用首帧的不透明度采样，计数从零开始。
-3. 再次准备并切回 A。两页共享同一资源组，登记数稳定在两张图片和一份图集。若出现其他文件错误，可按提示修复后重试或留在本页。见[使用与回退](../../docs/crates/trellia.md#可取消的场景切换)。
+1. 在 A 点「计数 +1」，再点「准备 B」。示例每隔约半秒接收一次，方便观察进度。准备中和 4/4 就绪后都能继续计数或按 Esc 取消，已登记项会保留。
+2. 点击「演练超限」，查看 `walker.png` 超过模拟上限 8 px 的错误。选择「恢复并重试」可恢复窗口上限并重试原请求。
+3. 在空闲或准备中按 M 演练缺少音频，按 W 演练同一片段绑定两张图集。按「修正并重试」会改用正确清单，无需修改磁盘。也可刚开始准备就按 M，验证旧请求的迟到结果不能将缺文件的清单标成就绪。
+4. 就绪后选择「切换到 B」。B 显示行走动画，默认请求循环播放音乐。再准备 A，取消或失败时 B 继续运行。确认返回 A 后停止音乐。往返多次仍只登记两张图片、一份图集、一个片段和一份音频。
 
-键盘可用 Tab 或 Shift+Tab 移动焦点，回车或空格选择，Esc 返回发起按钮。用 `cargo test -p hello_window --example scene_transition` 无窗口回放。
+键盘可用 Tab 或 Shift+Tab 移动焦点，回车或空格选择，Esc 取消。运行 `cargo test --locked -p hello_window --example scene_transition` 无窗口回放。参见[清单调用与回退](../../docs/scene-assets.md)。
