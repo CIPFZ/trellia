@@ -58,3 +58,13 @@ cargo run --locked --release -p hello_window --features story --example dialogue
 运行 `cargo run -p hello_window --example ui_controls`。偏好面板可以切换深浅外观、拖动滑杆混合强调色，工具栏可将界面缩放到 75%～150%。选择「恢复默认」后，初始焦点在「取消」。按 Tab 切换，再按回车或空格确认。Esc 或点遮罩可取消。所有改动只在当前窗口生效。
 
 示例自动探测系统中文字体。找不到字体或显示缺字时，将 `TRELLIA_UI_FONT` 设为包含所需中文字的字体文件路径。后端读取首个字面。详见[引擎接口](../../docs/crates/trellia-scene.md#主题控件和确认框)。
+
+## 场景切换
+
+运行 `cargo run --locked -p hello_window --example scene_transition`。中文字体设置同上。使用现有的[棋盘图片和四帧图集](../../assets/demo/SOURCES.md)。也可以把这三个文件连同 `assets/demo/` 层级放在可执行文件旁。
+
+1. 在 A 点「计数 +1」，再点「准备 B」。图片和图集逐项检查，示例每隔约半秒接收一项。准备中或就绪后按 Esc 取消，原页计数仍在，还能继续增加。
+2. 点「演练超限」，查看 `walker.png` 超过模拟上限 8 px 的错误。点「恢复并重试」，就绪后选择「切换到 B」。B 使用首帧的不透明度采样，计数从零开始。
+3. 再次准备并切回 A。两页共享同一资源组，登记数稳定在两张图片和一份图集。若出现其他文件错误，可按提示修复后重试或留在本页。见[使用与回退](../../docs/crates/trellia.md#可取消的场景切换)。
+
+键盘可用 Tab 或 Shift+Tab 移动焦点，回车或空格选择，Esc 返回发起按钮。用 `cargo test -p hello_window --example scene_transition` 无窗口回放。
