@@ -44,6 +44,7 @@ pub(crate) fn map_button(button: egui::PointerButton) -> Option<MouseButton> {
 #[derive(Default)]
 pub struct EguiInput {
     layout: Option<(egui::Rect, f32)>,
+    stable: bool,
     // 本遍的临时焦点和游戏已收到的焦点分开，直达帧也会执行 input_hook。
     unfocused: bool,
     last_sent_unfocused: bool,
@@ -69,7 +70,7 @@ impl egui::Plugin for EguiInput {
             .screen_rect
             .unwrap_or_else(|| ctx.input(|i| i.viewport_rect()));
         let ppp = raw.viewport().native_pixels_per_point.unwrap_or(1.0) * ctx.zoom_factor();
-        let stable = self.layout.replace((rect, ppp)) == Some((rect, ppp)) && rect.is_positive();
+        self.stable = self.layout.replace((rect, ppp)) == Some((rect, ppp)) && rect.is_positive();
         let mut keyboard_ui = ctx.egui_wants_keyboard_input();
         let mut targets = None;
         if !raw
@@ -137,16 +138,7 @@ impl egui::Plugin for EguiInput {
                         return true;
                     };
                     let ui = if pressed {
-                        let hit = !stable
-                            || !self.ui_buttons.is_empty()
-                            || ctx
-                                .layer_id_at(pos)
-                                .is_some_and(|l| l.order != egui::Order::Background)
-                            || !ctx.memory(|m| m.allows_interaction(egui::LayerId::background()))
-                            || targets
-                                .get_or_insert_with(|| ctx.interactive_rects_last_pass())
-                                .iter()
-                                .any(|r| r.contains(pos));
+                        let hit = self.blocked(ctx, pos, &mut targets);
                         if hit && !self.ui_buttons.contains(&button) {
                             self.ui_buttons.push(button);
                         }
@@ -218,6 +210,38 @@ fn discard_cancelled_presses(events: &mut Vec<egui::Event>) {
 }
 
 impl EguiInput {
+    fn blocked(
+        &self,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        targets: &mut Option<Vec<egui::Rect>>,
+    ) -> bool {
+        !self.stable
+            || !self.ui_buttons.is_empty()
+            || ctx
+                .layer_id_at(pos)
+                .is_some_and(|l| l.order != egui::Order::Background)
+            || !ctx.memory(|m| m.allows_interaction(egui::LayerId::background()))
+            || targets
+                .get_or_insert_with(|| ctx.interactive_rects_last_pass())
+                .iter()
+                .any(|r| r.contains(pos))
+    }
+
+    /// 首遍布局时按游戏按下的相同规则检查帧末悬停是否由 UI 遮挡。
+    /// 保留 [`Self::collect`] 的原始指针位置。对应 UC-40、42、74。
+    ///
+    /// # Panics
+    /// 后端未先向本 Context 注册 EguiInput。
+    #[must_use]
+    pub fn blocks_hover(ctx: &egui::Context) -> bool {
+        let plugin = ctx.plugin::<Self>();
+        let adapter = plugin.lock();
+        adapter
+            .hover
+            .is_some_and(|pos| adapter.blocked(ctx, pos, &mut None))
+    }
+
     /// UI 按钮松开后是否有留到下一帧的指针移动（UC-20、UC-40）。
     #[must_use]
     pub fn has_deferred_move(&self) -> bool {

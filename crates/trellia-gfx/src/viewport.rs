@@ -63,6 +63,7 @@ impl Viewport {
 
 /// `PrepareInput`：按本帧窗口尺寸更新视口，并把鼠标位置改写为逻辑坐标（ADR-014）。
 pub(crate) fn viewport_system(world: &mut World) {
+    crate::picking::begin_input(world);
     let window = world.resources.expect::<Input>().window_size_px;
     let Some(viewport) = world.resources.get_mut::<Viewport>() else {
         return;
