@@ -1,9 +1,9 @@
 //! # trellia-gfx
 //!
 //! 职责：逻辑坐标系与视口（`Viewport`）、后端无关的绘制命令列表（`DrawList`）、
-//! 精灵与图集（`Sprite` / `Atlas`）、以 tick 推进的序列帧动画（`Animator`）、可选的图片预加载（`preload`）。
+//! 精灵与图集（`Sprite` / `Atlas`）、可选的精灵点选与悬停、以 tick 推进的序列帧动画（`Animator`）、可选的图片预加载（`preload`）。
 //!
-//! 对应用例：UC-20、UC-21、UC-22、UC-23、UC-24、UC-25、UC-26、UC-27、UC-30～32。
+//! 对应用例：UC-20、UC-21、UC-22、UC-23、UC-24、UC-25、UC-26、UC-27、UC-30～32、UC-40、UC-42、UC-87。
 //!
 //! 不负责：GPU 资源、窗口、相机滚动 / 缩放、场景图层级变换、粒子、后处理。
 
@@ -13,6 +13,7 @@ mod anim;
 mod definition;
 mod draw;
 mod load;
+mod picking;
 pub mod preload;
 mod sprite;
 mod types;
@@ -22,6 +23,7 @@ pub use anim::{AnimationClip, AnimationEvent, AnimationFrame, Animator, load_cli
 pub use definition::{AtlasLayout, ClipTiming, read_atlas_layout, read_clip_timing};
 pub use draw::{AffineQuad, AffineTint, DrawCmd, DrawCmdBuilder, DrawKind, DrawList};
 pub use load::{load_atlas_into, load_clip_into};
+pub use picking::{Pickable, SpriteHit, SpritePickingPlugin, hovered_sprite, pick_sprite};
 pub use sprite::{Atlas, AtlasFrame, Sprite, load_atlas};
 pub use types::{Color, Layer, Rect, TextAlign};
 pub use viewport::Viewport;

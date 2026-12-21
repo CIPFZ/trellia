@@ -300,6 +300,9 @@ impl<B: AudioBackend> EguiApp<B> {
         let exit = first.then(|| {
             self.repaint.before_game(self.app.world_mut());
             let mut input = trellia_scene::EguiInput::collect(ctx, dt);
+            trellia_gfx::SpritePickingPlugin::prepare_hover(self.app.world_mut(), || {
+                trellia_scene::EguiInput::blocks_hover(ctx)
+            });
             // 真实失焦仍交给现有焦点语义。纯遮挡取消不伪造松开。
             if self.recovery.root_ui()
                 && !input

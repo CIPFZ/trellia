@@ -15,6 +15,7 @@ cargo run --locked --release --example lane_demo
 | 无窗口模拟 | `cargo run --locked --example core_counter` |
 | 最小窗口 | `cargo run --locked --example hello_window` |
 | [场景加载、取消与重试](examples/hello_window/README.md#场景切换) | `cargo run --locked -p hello_window --example scene_transition` |
+| [精灵点选与悬停](docs/sprite-picking.md) | `cargo run --locked -p sprites --example sprites -- --count 2 --still --mute` |
 | 绘制 1,000 个精灵 | `cargo run --locked --release --example sprites -- --count 1000` |
 | 角色关节与单片段播放 | `cargo run --locked --release -p sprites --example character_demo` |
 | 纯文字章节遍历 | `cargo run --locked -p trellia-story --example chapter` |

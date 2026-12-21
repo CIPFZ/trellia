@@ -2,6 +2,7 @@
 //!
 //! M3 / M4 验收示例：N 个行者占位精灵以不同速度播放走路动画并向左移动（UC-22、UC-26），
 //! 窗口任意缩放保持 letterbox（UC-20），按 [`FLIP_KEY`] 全体水平翻转（UC-24），
+//! 悬停描边、点选行者或点击空白清除选中（UC-21、UC-40），空格切换停走，
 //! 鼠标点击处画一个圆并持续 1 秒、同时播放 `blip.ogg`（UC-12、UC-40、UC-50），
 //! Esc 推入半透明暂停场景（UC-11、UC-61），F1 调试面板（UC-70、UC-71），标题栏显示帧耗时。
 
@@ -21,6 +22,22 @@ const WALKER_SPEEDS: [(u32, u32); 4] = [(1, 2), (1, 1), (3, 2), (2, 1)];
 /// 行者的水平速度（逻辑像素 / tick，向左）。
 #[derive(Clone, Copy, Debug)]
 struct Walk(f32);
+
+/// 存在时只停住行者位移，便于对照悬停和选中状态。对应 UC-26、40、41。
+pub struct StandingStill;
+
+const HOVER: Color = Color::rgb(0.12, 0.9, 1.);
+const SELECTED: Color = Color::rgb(1., 0.65, 0.08);
+
+#[derive(Clone, Copy, Default)]
+struct Selection {
+    hovered: Option<Entity>,
+    selected: Option<Entity>,
+}
+
+fn label(entity: Option<Entity>) -> String {
+    entity.map_or_else(|| "-".into(), |e| e.id().to_string())
+}
 
 /// 点击标记：到期后销毁。
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +74,7 @@ impl Plugin for SpritesPlugin {
             Err(e) => app.record_startup_error(e),
         }
         app.insert_resource(Flipped::default())
+            .insert_resource(Selection::default())
             .add_system(Stage::Render, background_system)
             .add_system(Stage::Render, title_system);
     }
@@ -127,6 +145,7 @@ fn spawn_walkers(
         world.spawn((
             Transform2D::new(Vec2::new(x, y)),
             Sprite::new(atlas),
+            Pickable,
             animator,
             Walk(0.4 + (i % 5) as f32 * 0.3),
         ));
@@ -141,11 +160,17 @@ impl Scene for SpritesScene {
         "Sprites"
     }
 
+    fn on_pause(&mut self, world: &mut World) {
+        world.resources.expect_mut::<Selection>().hovered = None;
+    }
+
     fn fixed_update(&mut self, world: &mut World) {
-        for (t, walk) in world.entities.query_mut::<(&mut Transform2D, &Walk)>() {
-            t.pos.x -= walk.0;
-            if t.pos.x < -40.0 {
-                t.teleport(Vec2::new(1320.0, t.pos.y));
+        if !world.resources.contains::<StandingStill>() {
+            for (t, walk) in world.entities.query_mut::<(&mut Transform2D, &Walk)>() {
+                t.pos.x -= walk.0;
+                if t.pos.x < -40.0 {
+                    t.teleport(Vec2::new(1320.0, t.pos.y));
+                }
             }
         }
         for (e, mark) in world.entities.query_mut::<(Entity, &mut ClickMark)>() {
@@ -160,7 +185,13 @@ impl Scene for SpritesScene {
         let input = world.resources.expect::<Input>();
         let pause = input.key_just_pressed(Key::Escape);
         let flip = input.key_just_pressed(FLIP_KEY);
+        let stop = input.key_just_pressed(Key::Space);
         let clicks: Vec<_> = input.presses(MouseButton::Left).collect();
+        let hovered = hovered_sprite(world).map(|hit| hit.entity);
+        world.resources.expect_mut::<Selection>().hovered = hovered;
+        if stop && world.resources.remove::<StandingStill>().is_none() {
+            world.resources.insert(StandingStill);
+        }
         if pause {
             world
                 .resources
@@ -176,6 +207,8 @@ impl Scene for SpritesScene {
             }
         }
         for pos in clicks {
+            let selected = pick_sprite(world, pos).map(|hit| hit.entity);
+            world.resources.expect_mut::<Selection>().selected = selected;
             world.commands.spawn((
                 Transform2D::new(pos),
                 ClickMark(Timer::once(CLICK_MARK_TICKS)),
@@ -193,6 +226,46 @@ impl Scene for SpritesScene {
         let Some(mut list) = world.resources.remove::<DrawList>() else {
             return;
         };
+        let selection = *world.resources.expect::<Selection>();
+        let time = world.resources.expect::<Time>();
+        let feet = |e| world.get::<Transform2D>(e).map(|t| t.lerp(time.alpha));
+        // 行者图集每帧均为 64 × 96，脚底中心为锚点。
+        if let Some(p) = selection.hovered.and_then(feet) {
+            list.rect_stroke(
+                Layer::OVERLAY,
+                Rect::from_center_size(p - Vec2::new(0., 48.), Vec2::new(68., 100.)),
+                HOVER,
+                3.,
+            );
+        }
+        if let Some(p) = selection.selected.and_then(feet) {
+            list.rect(
+                Layer::OVERLAY,
+                Rect::from_center_size(p + Vec2::new(0., 9.), Vec2::new(64., 6.)),
+                SELECTED,
+            );
+        }
+        list.text(
+            Layer::OVERLAY,
+            Vec2::new(32., 28.),
+            format!("Hover {}", label(selection.hovered)),
+            26.,
+            HOVER,
+        );
+        list.text(
+            Layer::OVERLAY,
+            Vec2::new(240., 28.),
+            format!("Selected {}", label(selection.selected)),
+            26.,
+            SELECTED,
+        );
+        list.text(
+            Layer::OVERLAY,
+            Vec2::new(500., 32.),
+            "Click to select or clear    Space: walk / stop    F2: flip    Esc: pause",
+            20.,
+            Color::WHITE,
+        );
         for (t, _) in world.entities.query::<(&Transform2D, &ClickMark)>().iter() {
             list.circle(
                 Layer::OVERLAY,
@@ -256,10 +329,16 @@ fn background_system(world: &mut World) {
 fn title_system(world: &mut World) {
     let frame = world.resources.expect::<Time>().frame;
     let count = world.entities.query::<&Walk>().iter().count();
+    let selection = *world.resources.expect::<Selection>();
     if frame.is_multiple_of(30)
         && let Some(status) = world.resources.get_mut::<WindowStatus>()
     {
-        status.title = format!("sprites | {count} sprites | {:.2} ms", status.cpu_frame_ms);
+        status.title = format!(
+            "sprites | {count} sprites | Hover {} | Selected {} | {:.2} ms",
+            label(selection.hovered),
+            label(selection.selected),
+            status.cpu_frame_ms
+        );
     }
 }
 
@@ -269,6 +348,7 @@ pub fn build_app(count: usize) -> App {
     let mut app = App::new();
     app.add_plugin(AssetsPlugin::default())
         .add_plugin(GfxPlugin::new(Vec2::new(1280.0, 720.0)))
+        .add_plugin(SpritePickingPlugin)
         .add_plugin(AudioPlugin)
         .add_plugin(SpritesPlugin { count })
         .add_plugin(ScenePlugin::new(SpritesScene))
@@ -324,6 +404,63 @@ mod tests {
             .world_mut()
             .resources
             .expect_mut::<SimulationControl>()
+    }
+
+    #[test]
+    fn hover_outline_selection_underline_and_empty_click() {
+        let mut app = build_app(2);
+        app.insert_resource(StandingStill);
+        app.world_mut().resources.remove::<Sounds>();
+        let mut r = trellia::run_headless(app);
+        let a = Vec2::new(320., 632.);
+        let b = Vec2::new(960., 632.);
+        let stationary = walker_x(&r);
+        r.frame();
+        let state = |r: &HeadlessRunner| *r.app().world().resources.expect::<Selection>();
+        let left = pick_sprite(r.app().world(), a).unwrap().entity;
+        let right = pick_sprite(r.app().world(), b).unwrap().entity;
+        r.click(a);
+        assert_eq!(state(&r).selected, Some(left));
+        r.frame_with(FrameInput {
+            window_size_px: (1280, 720),
+            mouse_pos_px: Some((b.x, b.y)),
+            ..Default::default()
+        });
+        assert_eq!(state(&r).hovered, Some(right));
+        assert_eq!(state(&r).selected, Some(left));
+        for (entity_x, color) in [(a.x, SELECTED), (b.x, HOVER)] {
+            assert!(r.last_draw_list().iter().any(|cmd| matches!(cmd.kind,
+                DrawKind::Rect{ rect,color:c,..} if c == color && (rect.center().x - entity_x).abs() < 0.01)));
+        }
+        r.frame_with(FrameInput {
+            window_size_px: (1280, 720),
+            mouse_pos_px: Some((a.x, a.y)),
+            events: [a, b]
+                .into_iter()
+                .flat_map(|p| {
+                    [true, false].map(|pressed| InputEvent::PointerButton {
+                        button: MouseButton::Left,
+                        pressed,
+                        pos_px: Some(p),
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        });
+        assert_eq!(state(&r).hovered, Some(left));
+        assert_eq!(state(&r).selected, Some(right));
+        r.press_key(Key::Escape);
+        r.click(a);
+        assert_eq!(state(&r).hovered, None);
+        assert_eq!(state(&r).selected, Some(right));
+        r.press_key(Key::Escape);
+        r.click(Vec2::ZERO);
+        assert_eq!(state(&r).selected, None);
+        assert!(r.take_audio_log().is_empty());
+        assert!((walker_x(&r) - stationary).abs() < 0.01);
+        r.press_key(Key::Space);
+        r.frames(2);
+        assert!(walker_x(&r) < stationary);
     }
 
     #[test]

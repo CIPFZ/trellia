@@ -20,6 +20,10 @@ fn duration(server: &AssetServer) -> Result<u64, AssetError> {
 }
 ```
 
+## 精灵点选与悬停
+
+配合 `SpritePickingPlugin` 和 `Pickable`，在 Update 通过 `hovered_sprite` 读取悬停，逐次把 `Input::presses` 落点传给 `pick_sprite`。结果包含实体和帧内坐标。[接入、示例与回放边界](../sprite-picking.md)
+
 ## 可选的 PNG 预加载
 
 1. 在启动或菜单期读好图集布局。用同一个 `AssetServer` 创建 `preload::ImagePreloader`，选择与内容匹配的 `Limits`。用 `request(path, priority)` 排独立 PNG，或用 `request_atlas(&layout, priority)` 排图集图片。优先级数值越大越早派发。重复键取最高值，附加布局也占容量。

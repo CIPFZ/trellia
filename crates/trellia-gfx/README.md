@@ -26,7 +26,7 @@ let quad = AffineQuad {
 assert_eq!(quad.corners()[3], Vec2::new(102., 67.));
 ```
 
-[用法与边界](../../docs/crates/trellia-gfx.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
+[用法与边界](../../docs/crates/trellia-gfx.md) · [精灵点选与悬停](../../docs/sprite-picking.md) · [迁移说明](../../docs/engine-stage-1-migration.md)
 
 ## 仿射图片
 

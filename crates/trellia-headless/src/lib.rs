@@ -272,6 +272,9 @@ impl HeadlessRunner {
             let first = ui.ctx().current_pass_index() == 0;
             if replay && first {
                 let input = trellia_scene::EguiInput::collect(ui.ctx(), dt);
+                trellia_gfx::SpritePickingPlugin::prepare_hover(self.app.world_mut(), || {
+                    trellia_scene::EguiInput::blocks_hover(ui.ctx())
+                });
                 self.advance(input);
             }
             trellia_scene::run_ui_hooks(self.app.world_mut(), ui.ctx());

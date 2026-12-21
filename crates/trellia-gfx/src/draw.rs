@@ -2,9 +2,9 @@
 
 use glam::Vec2;
 use trellia_assets::{Handle, Image};
-use trellia_core::World;
+use trellia_core::{Entity, World};
 
-use crate::{Color, Layer, Rect, TextAlign};
+use crate::{Color, Layer, Rect, TextAlign, picking::Entry};
 
 /// 一条绘制命令。对应 UC-21、UC-24、UC-25。
 #[derive(Clone, Debug)]
@@ -17,6 +17,34 @@ pub struct DrawCmd {
     pub seq: u32,
     /// 绘制内容。
     pub kind: DrawKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DrawOrder {
+    layer: Layer,
+    sort_y: f32,
+    seq: u32,
+}
+
+impl DrawOrder {
+    #[inline]
+    fn compare(self, other: Self) -> std::cmp::Ordering {
+        self.layer
+            .cmp(&other.layer)
+            .then(self.sort_y.total_cmp(&other.sort_y))
+            .then(self.seq.cmp(&other.seq))
+    }
+}
+
+impl DrawCmd {
+    #[inline]
+    pub(crate) fn order(&self) -> DrawOrder {
+        DrawOrder {
+            layer: self.layer,
+            sort_y: self.sort_y,
+            seq: self.seq,
+        }
+    }
 }
 
 /// 仿射图片在逻辑空间的完整两边和原点（UC-20、24，ADR-029）。
@@ -136,8 +164,10 @@ pub enum DrawKind {
 #[derive(Clone, Debug, Default)]
 pub struct DrawList {
     cmds: Vec<DrawCmd>,
+    pub(crate) picks: Vec<Entry>,
     next_seq: u32,
     small_frames: u8,
+    small_pick_frames: u8,
 }
 
 /// [`DrawList::sprite`] 返回的链式修饰器（ADR-004）。对应 UC-24。
@@ -165,23 +195,28 @@ impl DrawCmdBuilder<'_> {
     }
 }
 
+fn clear_buffer<T>(items: &mut Vec<T>, small_frames: &mut u8) {
+    let len = items.len();
+    items.clear();
+    // ADR-032：只在持续低占用后归还峰值，避免大小帧交替时反复扩容。
+    const FLOOR: usize = 2048;
+    let capacity = items.capacity();
+    if capacity > FLOOR && len <= capacity / 4 {
+        *small_frames += 1;
+        if *small_frames == 64 {
+            items.shrink_to(FLOOR.max(2 * len));
+            *small_frames = 0;
+        }
+    } else {
+        *small_frames = 0;
+    }
+}
+
 impl DrawList {
     /// 清空全部命令并重置提交序号。
     pub fn clear(&mut self) {
-        let len = self.cmds.len();
-        self.cmds.clear();
-        // ADR-032：只在持续低占用后归还峰值，避免大小帧交替时反复扩容。
-        const FLOOR: usize = 2048;
-        let capacity = self.cmds.capacity();
-        if capacity > FLOOR && len <= capacity / 4 {
-            self.small_frames += 1;
-            if self.small_frames == 64 {
-                self.cmds.shrink_to(FLOOR.max(2 * len));
-                self.small_frames = 0;
-            }
-        } else {
-            self.small_frames = 0;
-        }
+        clear_buffer(&mut self.cmds, &mut self.small_frames);
+        clear_buffer(&mut self.picks, &mut self.small_pick_frames);
         self.next_seq = 0;
     }
 
@@ -396,14 +431,24 @@ impl DrawList {
         );
     }
 
+    pub(crate) fn record_pick(&mut self, entity: Entity) {
+        if let Some(entry) = self.cmds.last().and_then(|cmd| Entry::new(entity, cmd)) {
+            self.picks.push(entry);
+        }
+    }
+
+    pub(crate) fn sort_picks(&mut self) {
+        let compare = |a: &Entry, b: &Entry| a.order.compare(b.order);
+        if self.cmds.len() <= u32::MAX as usize {
+            self.picks.sort_unstable_by(compare);
+        } else {
+            self.picks.sort_by(compare);
+        }
+    }
+
     /// 按 `(layer, sort_y, seq)` 排序后返回，供后端消费。
     pub fn sorted(&mut self) -> &[DrawCmd] {
-        let compare = |a: &DrawCmd, b: &DrawCmd| {
-            a.layer
-                .cmp(&b.layer)
-                .then(a.sort_y.total_cmp(&b.sort_y))
-                .then(a.seq.cmp(&b.seq))
-        };
+        let compare = |a: &DrawCmd, b: &DrawCmd| a.order().compare(b.order());
         // push 是唯一入口，序号不重复时完整键唯一，等深度仍严格按提交顺序。
         if self.cmds.len() <= u32::MAX as usize {
             self.cmds.sort_unstable_by(compare);
@@ -606,6 +651,33 @@ mod p2_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pick_capacity_tracks_its_own_usage_while_draws_stay_busy() {
+        let mut list = DrawList::default();
+        let mut world = World::default();
+        let entity = world.spawn(());
+        let image = Assets::default().add(Image {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        let rect = Rect::from_min_size(Vec2::ZERO, Vec2::ONE);
+        for _ in 0..4096 {
+            list.sprite(Layer::WORLD, 0., image, rect, rect);
+            list.record_pick(entity);
+        }
+        list.clear();
+        for _ in 0..64 {
+            assert!(list.picks.capacity() >= 4096);
+            for _ in 0..4096 {
+                list.circle(Layer::WORLD, Vec2::ZERO, 1., Color::WHITE);
+            }
+            list.clear();
+        }
+        assert_eq!(list.picks.capacity(), 2048);
+        assert!(list.cmds.capacity() >= 4096);
     }
 
     #[test]

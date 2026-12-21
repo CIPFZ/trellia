@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use crate::definition::AtlasDef;
 use glam::Vec2;
 use trellia_assets::{Asset, AssetError, AssetServer, Assets, Handle, Image};
-use trellia_core::{Time, Transform2D, World};
+use trellia_core::{Entity, Time, Transform2D, World};
 
-use crate::{Color, DrawList, Layer, Rect};
+use crate::{Color, DrawList, Layer, Pickable, Rect, picking::Picking};
 
 /// 图集中的一帧。对应 UC-22、UC-30。
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +77,44 @@ impl Sprite {
             sort_y_offset: 0.0,
         }
     }
+
+    #[inline]
+    pub(crate) fn frame_data<'a>(
+        &self,
+        atlases: &'a Assets<Atlas>,
+    ) -> Option<(Handle<Image>, &'a AtlasFrame)> {
+        if !self.visible {
+            return None;
+        }
+        let atlas = atlases.get(self.atlas)?;
+        Some((atlas.image, atlas.frames.get(self.frame)?))
+    }
+
+    #[inline]
+    fn submit(
+        &self,
+        list: &mut DrawList,
+        transform: &Transform2D,
+        atlases: &Assets<Atlas>,
+        alpha: f32,
+    ) -> bool {
+        let Some((image, frame)) = self.frame_data(atlases) else {
+            return false;
+        };
+        let pos = transform.lerp(alpha);
+        let size = frame.src_px.size() * self.scale;
+        let dst = Rect::from_min_size(pos - frame.anchor * size, size);
+        list.sprite(
+            self.layer,
+            pos.y + self.sort_y_offset,
+            image,
+            frame.src_px,
+            dst,
+        )
+        .tint(self.tint)
+        .flip_x(self.flip_x);
+        true
+    }
 }
 
 /// `Stage::Render`：把全部可见 `(Transform2D, Sprite)` 以插值位置提交到 `DrawList`（UC-21、UC-26）。
@@ -86,28 +124,21 @@ pub(crate) fn sprite_render_system(world: &mut World) {
     };
     let alpha = world.resources.expect::<Time>().alpha;
     if let Some(atlases) = world.resources.get::<Assets<Atlas>>() {
-        for (transform, sprite) in world.entities.query::<(&Transform2D, &Sprite)>().iter() {
-            if !sprite.visible {
-                continue;
+        if world.resources.contains::<Picking>() {
+            for (entity, transform, sprite, pickable) in world
+                .entities
+                .query::<(Entity, &Transform2D, &Sprite, Option<&Pickable>)>()
+                .iter()
+            {
+                if sprite.submit(&mut list, transform, atlases, alpha) && pickable.is_some() {
+                    list.record_pick(entity);
+                }
             }
-            let Some(atlas) = atlases.get(sprite.atlas) else {
-                continue;
-            };
-            let Some(frame) = atlas.frames.get(sprite.frame) else {
-                continue;
-            };
-            let pos = transform.lerp(alpha);
-            let size = frame.src_px.size() * sprite.scale;
-            let dst = Rect::from_min_size(pos - frame.anchor * size, size);
-            list.sprite(
-                sprite.layer,
-                pos.y + sprite.sort_y_offset,
-                atlas.image,
-                frame.src_px,
-                dst,
-            )
-            .tint(sprite.tint)
-            .flip_x(sprite.flip_x);
+            list.sort_picks();
+        } else {
+            for (transform, sprite) in world.entities.query::<(&Transform2D, &Sprite)>().iter() {
+                sprite.submit(&mut list, transform, atlases, alpha);
+            }
         }
     }
     world.resources.insert(list);
