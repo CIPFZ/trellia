@@ -67,6 +67,8 @@ cargo run --locked --release -p hello_window --features story --example dialogue
 
 运行 `cargo run --locked -p hello_window --example scene_transition`。在命令末尾加 ` -- --mute` 可静音，仍会检查音频。中文字体设置同上。使用[已有素材](../../assets/demo/SOURCES.md)，打包时在可执行文件旁的 `assets/demo/` 放入 `placeholder_8x8.png`、`walker.png`、`walker.atlas.ron`、`walker_walk.anim.ron` 和 `loop.ogg`。
 
+面板上方显示 [A、B 和全局的实体数量](../../docs/scene-entities.md)。初始为 1、0、1。切到 B 后为 0、2、1，回到 A 恢复初始数量。每个面板有一个延迟创建的标记，B 另有一个立即创建的动画实体。全局实体始终保留。
+
 1. 在 A 点「计数 +1」，再点「准备 B」。示例每隔约半秒接收一次，方便观察进度。准备中和 4/4 就绪后都能继续计数或按 Esc 取消，已登记项会保留。
 2. 点击「演练超限」，查看 `walker.png` 超过模拟上限 8 px 的错误。选择「恢复并重试」可恢复窗口上限并重试原请求。
 3. 在空闲或准备中按 M 演练缺少音频，按 W 演练同一片段绑定两张图集。按「修正并重试」会改用正确清单，无需修改磁盘。也可刚开始准备就按 M，验证旧请求的迟到结果不能将缺文件的清单标成就绪。

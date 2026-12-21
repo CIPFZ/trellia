@@ -1,6 +1,6 @@
 # trellia-scene 使用指南
 
-[最小示例](../../crates/trellia-scene/README.md) · [中文长文本与分页](../ui/reader.md) · [全部模块](../../README.md#模块)
+[最小示例](../../crates/trellia-scene/README.md) · [场景实体归属与自动清理](../scene-entities.md) · [中文长文本与分页](../ui/reader.md) · [全部模块](../../README.md#模块)
 
 默认阻挡下层更新，允许下层绘制，不冻结全局模拟。菜单要冻结动画和战斗时显式声明 `freezes_simulation`。任一层冻结即生效。恢复菜单不能解除调试暂停。
 

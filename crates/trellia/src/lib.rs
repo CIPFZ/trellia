@@ -62,7 +62,7 @@ pub mod prelude {
         load_clip, load_clip_into,
     };
     pub use trellia_headless::{HeadlessRunner, Snapshot};
-    pub use trellia_scene::{Scene, SceneCommands, ScenePlugin, SceneStack};
+    pub use trellia_scene::{Scene, SceneCommands, SceneOwner, ScenePlugin, SceneStack};
 }
 
 /// 以 egui 窗口后端运行 App，直到窗口关闭或请求退出（feature `egui`）。对应 UC-20、UC-40。
