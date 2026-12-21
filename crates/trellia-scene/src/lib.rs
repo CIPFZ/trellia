@@ -1,17 +1,20 @@
 //! # trellia-scene
 //!
-//! 职责：场景栈（`SceneStack`）、场景生命周期（`Scene`）、覆盖层语义与帧末统一切换
+//! 职责：场景栈（`SceneStack`）、场景生命周期（`Scene`）、显式实体归属（`SceneOwner`）、覆盖层语义与帧末统一切换
 //! （`SceneCommands`），以及 egui UI 回调表（`UiHooks`，ADR-006）、局部主题、控件与中文长文本（`ui`，ADR-054、ADR-056）和双后端输入分流（`EguiInput`，ADR-012）。
 //!
-//! 对应用例：UC-25、UC-40～42、UC-60、UC-61、UC-62、UC-83。
+//! 对应用例：UC-04、UC-25、UC-40～42、UC-60、UC-61、UC-62、UC-83。
 //!
 //! 不负责：场景图父子变换层级、场景序列化、过场动画。
 
 #![forbid(unsafe_code)]
 
 mod input_map;
+mod ownership;
 pub mod ui;
 pub use input_map::EguiInput;
+pub use ownership::SceneOwner;
+use ownership::{Entry, SceneContext};
 
 use std::cell::RefCell;
 
@@ -28,7 +31,7 @@ pub trait Scene: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     /// 入栈时调用。
     fn on_enter(&mut self, _world: &mut World) {}
-    /// 出栈时调用。
+    /// 出栈时调用。回调结束后、下层恢复或新场景进入前清理 [`SceneOwner`] 创建的实体。
     fn on_exit(&mut self, _world: &mut World) {}
     /// 上面被 push 了新场景时调用。
     fn on_pause(&mut self, _world: &mut World) {}
@@ -112,7 +115,7 @@ impl SceneCommands {
 /// 对应 UC-60、UC-61。
 #[derive(Default)]
 pub struct SceneStack {
-    scenes: Vec<Box<dyn Scene>>,
+    scenes: Vec<Entry>,
 }
 
 impl SceneStack {
@@ -125,7 +128,14 @@ impl SceneStack {
     /// 栈顶场景名。
     #[must_use]
     pub fn top_name(&self) -> Option<&'static str> {
-        self.scenes.last().map(|s| s.name())
+        self.scenes.last().map(|s| s.scene.name())
+    }
+
+    /// 栈顶实例的实体归属凭据，空栈返回 `None`（UC-60、UC-61）。
+    /// 场景回调内请用 [`SceneOwner::current`] 取得实际执行的那一层。
+    #[must_use]
+    pub fn top_owner(&self) -> Option<SceneOwner> {
+        self.scenes.last().map(Entry::owner)
     }
 
     /// 自底向上的场景名。
@@ -136,14 +146,14 @@ impl SceneStack {
 
     /// 按栈底到栈顶依次读取名称，供帧统计复用缓冲区（UC-70）。
     pub fn iter_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.scenes.iter().map(|s| s.name())
+        self.scenes.iter().map(|s| s.scene.name())
     }
 
     /// 绘制起点：最上方一个 `blocks_draw_below` 场景的下标（含），否则 0。
     fn first_drawn(&self) -> usize {
         self.scenes
             .iter()
-            .rposition(|s| s.blocks_draw_below())
+            .rposition(|s| s.scene.blocks_draw_below())
             .unwrap_or(0)
     }
 }
@@ -213,6 +223,7 @@ impl Plugin for ScenePlugin {
             commands.0.push(SceneCommand::Push(initial));
         }
         app.insert_resource(SceneStack::default())
+            .insert_resource(SceneContext::default())
             .insert_resource(commands)
             .add_system(Stage::Startup, commit_scenes)
             .add_system(Stage::FixedUpdate, scenes_fixed_update)
@@ -234,9 +245,9 @@ fn with_stack(world: &mut World, f: impl FnOnce(&mut SceneStack, &mut World)) {
 
 fn scenes_fixed_update(world: &mut World) {
     with_stack(world, |stack, world| {
-        for scene in stack.scenes.iter_mut().rev() {
-            scene.fixed_update(world);
-            if scene.blocks_update_below() {
+        for entry in stack.scenes.iter_mut().rev() {
+            entry.run(world, Scene::fixed_update);
+            if entry.scene.blocks_update_below() {
                 break;
             }
         }
@@ -245,9 +256,9 @@ fn scenes_fixed_update(world: &mut World) {
 
 fn scenes_update(world: &mut World) {
     with_stack(world, |stack, world| {
-        for scene in stack.scenes.iter_mut().rev() {
-            scene.update(world);
-            if scene.blocks_update_below() {
+        for entry in stack.scenes.iter_mut().rev() {
+            entry.run(world, Scene::update);
+            if entry.scene.blocks_update_below() {
                 break;
             }
         }
@@ -257,8 +268,8 @@ fn scenes_update(world: &mut World) {
 fn scenes_draw(world: &mut World) {
     with_stack(world, |stack, world| {
         let first = stack.first_drawn();
-        for scene in &mut stack.scenes[first..] {
-            scene.draw(world);
+        for entry in &mut stack.scenes[first..] {
+            entry.run(world, Scene::draw);
         }
     });
 }
@@ -266,8 +277,8 @@ fn scenes_draw(world: &mut World) {
 fn scenes_ui(world: &mut World, ctx: &egui::Context) {
     with_stack(world, |stack, world| {
         let first = stack.first_drawn();
-        for scene in &mut stack.scenes[first..] {
-            scene.ui(world, ctx);
+        for entry in &mut stack.scenes[first..] {
+            entry.run(world, |scene, world| scene.ui(world, ctx));
         }
     });
 }
@@ -276,8 +287,12 @@ fn commit_scenes(world: &mut World) {
     apply_scene_commands(world);
     // 即使本批没有切换，现有场景也可能在 Update 中改变策略。只读一次最终栈。
     let stack = world.resources.expect::<SceneStack>();
-    let freezes = stack.scenes.iter().any(|s| s.freezes_simulation());
-    let blocks_step = stack.scenes.iter().skip(1).any(|s| s.blocks_update_below());
+    let freezes = stack.scenes.iter().any(|s| s.scene.freezes_simulation());
+    let blocks_step = stack
+        .scenes
+        .iter()
+        .skip(1)
+        .any(|s| s.scene.blocks_update_below());
     world
         .resources
         .expect_mut::<SimulationControl>()
@@ -293,31 +308,29 @@ fn apply_scene_commands(world: &mut World) {
         // 执行期间新发出的命令留在资源中，下一批处理
         for cmd in cmds {
             match cmd {
-                SceneCommand::Push(mut scene) => {
+                SceneCommand::Push(scene) => {
                     if let Some(top) = stack.scenes.last_mut() {
-                        top.on_pause(world);
+                        top.run(world, Scene::on_pause);
                     }
-                    scene.on_enter(world);
-                    stack.scenes.push(scene);
+                    stack.scenes.push(Entry::enter(scene, world));
                 }
                 SceneCommand::Pop => {
-                    if let Some(mut top) = stack.scenes.pop() {
-                        top.on_exit(world);
+                    if let Some(top) = stack.scenes.pop() {
+                        top.exit(world);
                         if let Some(below) = stack.scenes.last_mut() {
-                            below.on_resume(world);
+                            below.run(world, Scene::on_resume);
                         }
                     }
                 }
-                SceneCommand::Replace(mut scene) => {
-                    if let Some(mut top) = stack.scenes.pop() {
-                        top.on_exit(world);
+                SceneCommand::Replace(scene) => {
+                    if let Some(top) = stack.scenes.pop() {
+                        top.exit(world);
                     }
-                    scene.on_enter(world);
-                    stack.scenes.push(scene);
+                    stack.scenes.push(Entry::enter(scene, world));
                 }
                 SceneCommand::Clear => {
-                    while let Some(mut top) = stack.scenes.pop() {
-                        top.on_exit(world);
+                    while let Some(top) = stack.scenes.pop() {
+                        top.exit(world);
                     }
                 }
             }

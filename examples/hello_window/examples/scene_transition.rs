@@ -1,4 +1,4 @@
-//! 用中性测试面板观察准备、取消、失败与帧末替换（UC-30～32、51、53、60、62）。
+//! 用中性测试面板观察准备、取消、失败与帧末替换后的实体清理（UC-04、30～32、51、53、60、62）。
 #![forbid(unsafe_code)]
 
 use hello_window::dialogue::FontSource;
@@ -76,7 +76,20 @@ fn build(cfg: &trellia::RunConfig) -> Result<App, Box<dyn std::error::Error>> {
     .insert_resource(RepaintPolicy::WhenFrozen)
     .add_plugin(ScenePlugin::new(Panel::new("A")))
     .add_system(Stage::PostUpdate, drive);
+    app.world_mut().spawn((Global,));
     Ok(app)
+}
+
+// 演示计数用的组件。归属由 SceneOwner 指定，清理不依赖面板名。
+struct Global;
+struct PanelItem(&'static str);
+
+fn entity_counts(w: &World) -> [usize; 3] {
+    let mut counts = [0, 0, w.query::<&Global>().iter().count()];
+    for item in w.query::<&PanelItem>().iter() {
+        counts[usize::from(item.0 == "B")] += 1;
+    }
+    counts
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,7 +212,14 @@ impl Panel {
         }
     }
 
-    fn body(&mut self, ui: &mut Ui, demo: &mut Demo, theme: Theme, registered: &str) {
+    fn body(
+        &mut self,
+        ui: &mut Ui,
+        demo: &mut Demo,
+        theme: Theme,
+        registered: &str,
+        counts: [usize; 3],
+    ) {
         let next = if self.name == "A" { "B" } else { "A" };
         let title = RichText::new("场景切换").strong().color(theme.accent);
         if ui.available_width() < 370. {
@@ -211,6 +231,8 @@ impl Panel {
                 ui.weak(registered);
             });
         }
+        let [a, b, global] = counts;
+        ui.label(format!("实体    A  {a}     B  {b}     全局  {global}"));
         ui.add_space(4.);
         Frame::new()
             .fill(theme.control)
@@ -387,6 +409,11 @@ impl Scene for Panel {
         self.name == "A"
     }
     fn on_enter(&mut self, w: &mut World) {
+        let Some(owner) = SceneOwner::current(w) else {
+            return;
+        };
+        // 面板标记延迟创建，B 的动画实体立即创建，退出时一起清理。
+        owner.defer(&mut w.commands, (PanelItem(self.name),));
         let muted = w.resources.expect::<Demo>().muted;
         if self.name == "B" {
             if let (Some(atlas), Some(clip)) = (self.atlas, self.clip) {
@@ -400,7 +427,7 @@ impl Scene for Panel {
                 {
                     sprite.frame = first.atlas_frame;
                 }
-                self.actor = Some(w.spawn((Animator::new(clip), sprite)));
+                self.actor = owner.spawn(w, (PanelItem(self.name), Animator::new(clip), sprite));
             }
             if !muted && let Some(music) = self.music {
                 w.resources
@@ -421,11 +448,6 @@ impl Scene for Panel {
                     *on = image.rgba.get(i * 4).is_some_and(|v| *v > 127);
                 }
             }
-        }
-    }
-    fn on_exit(&mut self, w: &mut World) {
-        if let Some(entity) = self.actor.take() {
-            let _ = w.despawn(entity);
         }
     }
     fn ui(&mut self, w: &mut World, ctx: &Context) {
@@ -459,6 +481,7 @@ impl Scene for Panel {
             w.resources.expect::<Assets<AnimationClip>>().len(),
             w.resources.expect::<Assets<AudioClip>>().len()
         );
+        let counts = entity_counts(w);
         let demo = w.resources.expect_mut::<Demo>();
         let mut theme = Theme::dark();
         if self.name == "B" {
@@ -483,7 +506,7 @@ impl Scene for Panel {
                             .max_height((screen.height() - 2. * pad - 32.).max(1.))
                             .min_scrolled_height(1.)
                             .show(ui, |ui| {
-                                self.body(ui, demo, theme, &registered);
+                                self.body(ui, demo, theme, &registered, counts);
                             });
                     });
             });
@@ -543,7 +566,23 @@ mod tests {
     fn group_failures_recover_then_play_once_per_entry() {
         let mut r = trellia::run_headless(build(&trellia::RunConfig::default()).unwrap());
         r.frames(4);
+        let global = r
+            .app()
+            .world()
+            .query::<(Entity, &Global)>()
+            .iter()
+            .next()
+            .unwrap()
+            .0;
         for target in ["B", "A"] {
+            let original = r
+                .app()
+                .world()
+                .query::<(Entity, &PanelItem)>()
+                .iter()
+                .next()
+                .unwrap()
+                .0;
             // 中途以另一清单取代原请求，旧结果不能使当前清单就绪。
             tap(&mut r, Enter);
             tap(&mut r, egui::Key::M);
@@ -564,6 +603,7 @@ mod tests {
             finish(&mut r);
             assert_eq!(status(&r), Status::Ready);
             tap(&mut r, Escape);
+            assert!(r.app().world().contains(original));
             tap(&mut r, egui::Key::W);
             finish(&mut r);
             assert_eq!(status(&r), Status::Failed);
@@ -591,9 +631,16 @@ mod tests {
                 (4, 4)
             );
             assert!(r.take_audio_log().is_empty());
+            assert!(r.app().world().contains(original));
             tap(&mut r, Enter);
             let w = r.app().world();
             assert_eq!(w.resources.expect::<SceneStack>().top_name(), Some(target));
+            assert!(!w.contains(original));
+            assert!(w.contains(global));
+            assert_eq!(
+                entity_counts(w),
+                if target == "B" { [0, 2, 1] } else { [1, 0, 1] }
+            );
             assert_eq!(w.resources.expect::<Assets<AnimationClip>>().len(), 1);
             assert_eq!(w.resources.expect::<Assets<AudioClip>>().len(), 1);
             if target == "B" {

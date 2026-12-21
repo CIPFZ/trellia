@@ -95,8 +95,10 @@ impl World {
         let mut cmds = std::mem::take(&mut self.commands.cmds);
         for cmd in cmds.drain(..) {
             match cmd {
-                Command::Spawn(mut builder) => {
-                    self.entities.spawn(builder.build());
+                Command::Spawn(mut builder, condition) => {
+                    if condition.is_none_or(|test| test(&self.resources, &builder)) {
+                        self.entities.spawn(builder.build());
+                    }
                 }
                 Command::Despawn(e) => {
                     if self.entities.despawn(e).is_err() {
@@ -134,7 +136,10 @@ fn remove_bundle<T: Bundle + 'static>(
 }
 
 enum Command {
-    Spawn(EntityBuilder),
+    Spawn(
+        EntityBuilder,
+        Option<fn(&Resources, &EntityBuilder) -> bool>,
+    ),
     Despawn(Entity),
     Insert(Entity, EntityBuilder),
     Remove(Entity, RemoveFn),
@@ -160,7 +165,17 @@ impl CommandBuffer {
     pub fn spawn(&mut self, bundle: impl DynamicBundle) {
         let mut builder = EntityBuilder::new();
         builder.add_bundle(bundle);
-        self.cmds.push(Command::Spawn(builder));
+        self.cmds.push(Command::Spawn(builder, None));
+    }
+
+    /// 延迟创建，在轮到该命令时根据资源和待创建组件判断是否仍有效（UC-04、UC-62）。
+    /// 条件不成立则丢弃组件，不分配实体编号，也不影响相邻命令的顺序。
+    pub fn spawn_if(
+        &mut self,
+        builder: EntityBuilder,
+        condition: fn(&Resources, &EntityBuilder) -> bool,
+    ) {
+        self.cmds.push(Command::Spawn(builder, Some(condition)));
     }
 
     /// 延迟销毁实体；实体届时已不存在则忽略。
@@ -239,6 +254,26 @@ mod tests {
         assert!(world.get::<Armor>(a).is_none());
         assert_eq!(*world.get::<Hp>(a).expect("insert 覆盖"), Hp(5));
         assert!(!world.contains(dead));
+    }
+
+    #[test]
+    fn guarded_spawn_reads_resources_at_apply_and_skips_allocation_on_rejection() {
+        let mut world = World::new();
+        for n in [1, 2] {
+            let mut builder = EntityBuilder::new();
+            builder.add(Hp(n));
+            world.commands.spawn_if(builder, |resources, bundle| {
+                bundle.get::<&Hp>().unwrap() == resources.expect::<Hp>()
+            });
+        }
+        world.resources.insert(Hp(2));
+        world.apply_commands();
+        let live: Vec<_> = world
+            .query::<(Entity, &Hp)>()
+            .iter()
+            .map(|(e, hp)| (e.id(), hp.0))
+            .collect();
+        assert_eq!(live, [(0, 2)]);
     }
 
     #[test]
